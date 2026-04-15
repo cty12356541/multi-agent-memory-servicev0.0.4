@@ -1,0 +1,28 @@
+{
+  "service": {
+    "env": "development",
+    "log_level": "INFO",
+    "default_response_mode": "agent_friendly"
+  },
+  "auth": {
+    "token_provider": "internal",
+    "default_scope_map": {
+      "read": [
+        "mid_term_log.read",
+        "long_term_knowledge.read"
+      ],
+      "write": [
+        "mid_term_log.write",
+        "long_term_knowledge.write"
+      ],
+      "read_write": [
+        "mid_term_log.read",
+        "mid_term_log.write",
+        "long_term_knowledge.read",
+        "long_term_knowledge.write",
+        "shared_space.read",
+        "shared_space.write"
+      ]
+    }
+  }
+}

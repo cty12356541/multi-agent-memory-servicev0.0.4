@@ -1,0 +1,87 @@
+{
+  "policies": {
+    "auto_promote_to_knowledge": "${AUTO_PROMOTE}",
+    "min_importance_for_log": "${MIN_IMPORTANCE}",
+    "min_confidence_for_fact_upsert": "${MIN_CONFIDENCE}",
+    "redact_sensitive_data": "${REDACT_SENSITIVE}",
+    "recall_strategy": {
+      "default_strategy": "mixed_recall",
+      "available_strategies": [
+        {
+          "name": "mixed_recall",
+          "description": "混合召回：从所有层检索"
+        },
+        {
+          "name": "mid_term_only",
+          "description": "仅中期记忆：从日志表检索"
+        },
+        {
+          "name": "long_term_only",
+          "description": "仅长期记忆：从知识库检索"
+        },
+        {
+          "name": "log_first_then_knowledge",
+          "description": "日志优先：先检索日志，再检索知识库"
+        }
+      ]
+    },
+    "promotion_rules": {
+      "rules": [
+        {
+          "condition": "importance > 0.8",
+          "action": "promote_to_knowledge",
+          "description": "高重要性内容自动提升为知识"
+        },
+        {
+          "condition": "confidence > 0.85",
+          "action": "upsert_fact",
+          "description": "高置信度事实更新到关系库"
+        },
+        {
+          "condition": "referenced_count > 5",
+          "action": "promote_to_knowledge",
+          "description": "频繁引用的内容提升为知识"
+        }
+      ]
+    },
+    "redaction_patterns": {
+      "patterns": [
+        {
+          "name": "email",
+          "regex": "[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}",
+          "replacement": "[EMAIL_REDACTED]"
+        },
+        {
+          "name": "phone",
+          "regex": "(?:\\+?1[-.]?)?\\(?[0-9]{3}\\)?[-.]?[0-9]{3}[-.]?[0-9]{4}",
+          "replacement": "[PHONE_REDACTED]"
+        },
+        {
+          "name": "ssn",
+          "regex": "\\d{3}-\\d{2}-\\d{4}",
+          "replacement": "[SSN_REDACTED]"
+        },
+        {
+          "name": "api_key",
+          "regex": "(?i)(api[_-]?key|apikey)[:=]\\s*['\"]?[a-zA-Z0-9_/-]{20,}['\"]?",
+          "replacement": "[API_KEY_REDACTED]"
+        },
+        {
+          "name": "token",
+          "regex": "(?i)(token|bearer)[:=]\\s*['\"]?[a-zA-Z0-9_/-]{20,}['\"]?",
+          "replacement": "[TOKEN_REDACTED]"
+        },
+        {
+          "name": "credit_card",
+          "regex": "\\d{4}[\\s-]?\\d{4}[\\s-]?\\d{4}[\\s-]?\\d{4}",
+          "replacement": "[CREDIT_CARD_REDACTED]"
+        },
+        {
+          "name": "ip_address",
+          "regex": "\\b(?:[0-9]{1,3}\\.){3}[0-9]{1,3}\\b",
+          "replacement": "[IP_REDACTED]"
+        }
+      ]
+    }
+  }
+}

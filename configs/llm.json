@@ -1,0 +1,41 @@
+{
+  "llm": {
+    "provider": "openai",
+    "model": "Qwen3",
+    "temperature": 0.3,
+    "max_tokens": 2048,
+    "timeout": 120,
+    "api_key": "${QWEN_API_KEY:jinmings}",
+    "base_url": "${QWEN_BASE_URL:http://39.106.250.202:2521/v1}",
+    "auth_type": "bearer",
+    "mock_mode": false,
+    "mock_delay": 0.1,
+    "use_connection_pool": true,
+    "max_concurrent": 12,
+    "extra_request_params": {
+      "top_p": 1,
+      "top_k": 40,
+      "presence_penalty": 0,
+      "frequency_penalty": 0,
+      "repetition_penalty": 1,
+      "skip_special_tokens": true,
+      "spaces_between_special_tokens": true,
+      "seed": 0,
+      "min_p": 0
+    },
+    "available_providers": {
+      "qwen": {
+        "description": "Qwen大语言模型（通过OpenAI兼容接口）",
+        "base_url": "${QWEN_BASE_URL:http://39.106.250.202:2521/v1}",
+        "models": [
+          {
+            "name": "Qwen3",
+            "description": "Qwen3大语言模型",
+            "max_tokens": 131072,
+            "supports_streaming": true
+          }
+        ]
+      }
+    }
+  }
+}

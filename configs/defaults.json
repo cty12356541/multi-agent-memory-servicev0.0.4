@@ -1,0 +1,45 @@
+{
+  "llm": {
+    "temperature": 0.1,
+    "max_tokens": 2000,
+    "timeout": 30
+  },
+  "embedding": {
+    "batch_size": 32
+  },
+  "reranker": {
+    "top_k": 20
+  },
+  "stores": {
+    "short_term": {
+      "db": 0,
+      "ttl_seconds": 3600
+    },
+    "mid_term": {
+      "pool_size": 10
+    },
+    "long_term_vector": {
+      "collection_name": "memory_vectors"
+    },
+    "long_term_relational": {
+      "pool_size": 10
+    },
+    "long_term_graph": {
+      "database": "neo4j"
+    }
+  },
+  "policies": {
+    "auto_promote_to_knowledge": true,
+    "min_importance_for_log": 0.65,
+    "min_confidence_for_fact_upsert": 0.80,
+    "redact_sensitive_data": true
+  },
+  "auth": {
+    "token_provider": "internal"
+  },
+  "service": {
+    "env": "development",
+    "log_level": "INFO",
+    "default_response_mode": "agent_friendly"
+  }
+}

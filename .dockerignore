@@ -1,0 +1,12 @@
+__pycache__/
+.git/
+.env
+node_modules/
+dist/
+tests/
+docs/
+scripts/
+frontend-admin/
+frontend-user/
+examples/
+.github/

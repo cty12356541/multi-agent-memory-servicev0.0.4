@@ -1,0 +1,44 @@
+{
+  "stores": {
+    "short_term": {
+      "backend": "redis",
+      "host": "${REDIS_HOST}",
+      "port": "${REDIS_PORT}",
+      "db": "${REDIS_DB}",
+      "password": "${REDIS_PASSWORD}",
+      "ttl_seconds": "${REDIS_TTL_SECONDS}"
+    },
+    "mid_term": {
+      "backend": "postgres",
+      "host": "${POSTGRES_HOST}",
+      "port": "${POSTGRES_PORT}",
+      "database": "${POSTGRES_DB}",
+      "user": "${POSTGRES_USER}",
+      "password": "${POSTGRES_PASSWORD}",
+      "pool_size": 10
+    },
+    "long_term_vector": {
+      "backend": "qdrant",
+      "host": "${QDRANT_HOST}",
+      "port": "${QDRANT_PORT}",
+      "collection_name": "${QDRANT_COLLECTION}",
+      "api_key": "${QDRANT_API_KEY}"
+    },
+    "long_term_relational": {
+      "backend": "postgres",
+      "host": "${POSTGRES_HOST}",
+      "port": "${POSTGRES_PORT}",
+      "database": "${POSTGRES_DB}",
+      "user": "${POSTGRES_USER}",
+      "password": "${POSTGRES_PASSWORD}",
+      "pool_size": 10
+    },
+    "long_term_graph": {
+      "backend": "neo4j",
+      "uri": "${NEO4J_URI}",
+      "user": "${NEO4J_USER}",
+      "password": "${NEO4J_PASSWORD}",
+      "database": "${NEO4J_DATABASE}"
+    }
+  }
+}

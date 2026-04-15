@@ -1,0 +1,26 @@
+{
+  "embedding": {
+    "provider": "ollama",
+    "model": "mxbai-embed-large",
+    "dimension": 1024,
+    "batch_size": 32,
+    "available_providers": {
+      "ollama": {
+        "base_url": "http://127.0.0.1:11434",
+        "timeout_seconds": 120,
+        "models": [
+          {
+            "name": "mxbai-embed-large",
+            "dimension": 1024,
+            "description": "本机已安装；embedding length 1024，与 Qdrant vector_size 对齐"
+          },
+          {
+            "name": "bge-m3",
+            "dimension": 1024,
+            "description": "本机已安装；embedding length 1024，与 mxbai 维数相同可互换（索引与查询须同一模型）"
+          }
+        ]
+      }
+    }
+  }
+}

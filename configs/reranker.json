@@ -1,0 +1,32 @@
+{
+  "reranker": {
+    "provider": "ollama",
+    "model": "qllama/bge-reranker-v2-m3:q4_k_m",
+    "top_k": 20,
+    "rerank_mode": "cross_encoder",
+    "cross_encoder_max_length": 1024,
+    "available_providers": {
+      "ollama": {
+        "base_url": "http://127.0.0.1:11434",
+        "timeout_seconds": 120,
+        "models": [
+          {
+            "name": "mxbai-embed-large",
+            "dimension": 1024,
+            "description": "本机已安装；与 embedding 同为 1024 维，余弦重排"
+          },
+          {
+            "name": "bge-m3",
+            "dimension": 1024,
+            "description": "本机已安装；与 mxbai 维数相同；若与入库嵌入模型不同则仅重排语义与向量库不一致"
+          },
+          {
+            "name": "qllama/bge-reranker-v2-m3",
+            "dimension": 1024,
+            "description": "常见交叉编码重排(BAAI bge-reranker-v2-m3)；HF 推荐单段 max_length 1024，常与 bge-m3(1024维嵌入)同栈。部署: ollama pull qllama/bge-reranker-v2-m3 或 scripts/ops/ollama_pull_bge_reranker.*。启用: rerank_mode=cross_encoder（或 auto）"
+          }
+        ]
+      }
+    }
+  }
+}
