@@ -64,8 +64,11 @@ class MemoryWriteRequest(BaseModel):
     content: str = Field(..., description="要写入的内容", min_length=1)
     namespace: str = Field(..., description="命名空间")
     agent_id: str = Field(..., description="代理ID")
+    mem_type: Optional[str] = Field(None, description="记忆类型(前端兼容)")
     memory_type: Optional[MemoryType] = Field(MemoryType.EXPLICIT, description="记忆类型")
     metadata: Optional[Dict[str, Any]] = Field(None, description="元数据")
+
+    model_config = {"extra": "ignore"}
 
 
 # ==================== 响应模型 ====================

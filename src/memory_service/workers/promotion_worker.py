@@ -1,15 +1,14 @@
-"""Promotion worker - promotes eligible memories to long-term stores"""
+"""Promotion worker - promotes eligible memories to long-term stores (NLP-based, no LLM)"""
 from __future__ import annotations
 
-import asyncio
 import logging
 import uuid
 from typing import List
 
 from memory_service.workers.base import BaseWorker
 from memory_service.core.constants import PromotionStatus
-from memory_service.domain.entities import MidTermLogEvent, create_memory_block
-from memory_service.stores import QdrantVectorStore, PostgresFactStore, PostgresMidTermLogStore
+from memory_service.domain.entities import MidTermLogEvent
+from memory_service.stores import QdrantVectorStore, PostgresFactStore, PostgresMidTermLogStore, Neo4jGraphStore
 
 logger = logging.getLogger(__name__)
 
@@ -17,22 +16,23 @@ logger = logging.getLogger(__name__)
 class PromotionWorker(BaseWorker):
     """Background worker that promotes eligible mid-term memories to long-term storage."""
 
-    def __init__(self, stores: dict, llm_adapter, embedding_adapter, config: dict):
-        super().__init__(name="PromotionWorker", interval_seconds=config.get("promotion_interval_seconds", 300))
-        # stores expected: mid_term_log_store, qdrant_store, postgres_fact_store
-        self.mid_term_log_store: PostgresMidTermLogStore = stores["mid_term_log_store"]
-        self.qdrant_store: QdrantVectorStore = stores["qdrant_store"]
-        self.postgres_fact_store: PostgresFactStore = stores["postgres_fact_store"]
-        self.llm_adapter = llm_adapter
+    def __init__(self, stores: dict, embedding_adapter=None, config: dict = None):
+        super().__init__(name="PromotionWorker", interval_seconds=(config or {}).get("promotion_interval_seconds", 300))
+        self.mid_term_log_store: PostgresMidTermLogStore = stores.get("mid_term_log_store")
+        self.qdrant_store: QdrantVectorStore = stores.get("qdrant_store")
+        self.postgres_fact_store: PostgresFactStore = stores.get("postgres_fact_store")
+        self.neo4j_store: Neo4jGraphStore = stores.get("neo4j_store")
         self.embedding_adapter = embedding_adapter
-        self.config = config
+        self.config = config or {}
 
     async def run_once(self) -> None:
         try:
-            # 1. Query for memories not promoted and with sufficient importance
+            if not self.mid_term_log_store:
+                logger.warning("PromotionWorker: mid_term_log_store not available, skipping")
+                return
+
             filters = {
                 "promotion_status": PromotionStatus.NOT_PROMOTED.value,
-                # order_by can be used by the store; try to fetch latest first
                 "order_by": "created_at DESC",
             }
             limit = int(self.config.get("promotion_batch_size", 20))
@@ -48,31 +48,32 @@ class PromotionWorker(BaseWorker):
                 return
 
             for mem in eligible:
-                # 2. Generate embedding and write to vector store
                 vector = None
-                try:
-                    vector = await self.embedding_adapter.embed_text(mem.content)
-                    await self.qdrant_store.insert(vector_id=mem.event_id, vector=vector, metadata={
-                        "memory_id": mem.event_id,
-                        "namespace": getattr(mem, "namespace", ""),
-                        "agent_id": getattr(mem, "agent_id", ""),
-                    })
-                except Exception as e:
-                    logger.error(f"Promotion: failed vector write for {mem.event_id}: {e}")
-                    continue
-
-                # 3. If highly important, extract simple facts and persist
-                imp = getattr(mem, "importance_score", 0.0)
-                if imp is not None and imp >= 0.8:
+                if self.embedding_adapter and self.qdrant_store:
                     try:
-                        # Try simple heuristic extraction: split by lines and semicolon-delimited facts
+                        vector = await self.embedding_adapter.embed_text(mem.content)
+                        await self.qdrant_store.insert(
+                            vector_id=mem.event_id,
+                            vector=vector,
+                            metadata={
+                                "memory_id": mem.event_id,
+                                "namespace": getattr(mem, "namespace", ""),
+                                "agent_id": getattr(mem, "agent_id", ""),
+                            },
+                        )
+                    except Exception as e:
+                        logger.error(f"Promotion: failed vector write for {mem.event_id}: {e}")
+                        continue
+
+                imp = getattr(mem, "importance_score", 0.0)
+                if imp is not None and imp >= 0.8 and self.postgres_fact_store:
+                    try:
                         text = mem.content or ""
                         facts_extracted = []
                         for line in text.splitlines():
                             line = line.strip()
                             if not line:
                                 continue
-                            # heuristic: subject;preditcate;object
                             parts = [p.strip() for p in line.split(";")]
                             if len(parts) >= 3:
                                 facts_extracted.append((parts[0], parts[1], parts[2]))
@@ -88,20 +89,69 @@ class PromotionWorker(BaseWorker):
                                 "confidence": 1.0,
                                 "source": "promotion_extractor",
                                 "metadata": {},
-                                "created_at": mem.timestamp if hasattr(mem, "timestamp") else None,
+                                "created_at": getattr(mem, "timestamp", None),
                                 "expires_at": None,
                             }
                             await self.postgres_fact_store.insert("facts", fact)
                     except Exception as e:
                         logger.exception(f"Promotion: facts extraction failed for {mem.event_id}: {e}")
 
-                # 4. Update promotion_status to promoted
+                if self.neo4j_store:
+                    try:
+                        node_cache = {}
+                        raw_meta = getattr(mem, "metadata", None)
+                        if isinstance(raw_meta, dict):
+                            meta_entities = raw_meta.get("entities", [])
+                        else:
+                            meta_entities = []
+                        if not isinstance(meta_entities, list):
+                            meta_entities = []
+                        all_entity_names = list(meta_entities)
+                        if imp is not None and imp >= 0.8:
+                            raw_text = mem.content or ""
+                            for line in raw_text.splitlines():
+                                line = line.strip()
+                                if not line:
+                                    continue
+                                parts = [p.strip() for p in line.split(";")]
+                                if len(parts) >= 3:
+                                    if parts[0] not in all_entity_names:
+                                        all_entity_names.append(parts[0])
+                                    if parts[2] not in all_entity_names:
+                                        all_entity_names.append(parts[2])
+                        for entity_name in all_entity_names:
+                            if entity_name not in node_cache:
+                                nid = await self.neo4j_store.create_node(
+                                    label="Entity",
+                                    properties={"name": entity_name, "source": "promotion"},
+                                )
+                                node_cache[entity_name] = nid
+                        if imp is not None and imp >= 0.8:
+                            raw_text = mem.content or ""
+                            for line in raw_text.splitlines():
+                                line = line.strip()
+                                if not line:
+                                    continue
+                                parts = [p.strip() for p in line.split(";")]
+                                if len(parts) >= 3:
+                                    s, p, o = parts[0], parts[1], parts[2]
+                                    s_id = node_cache.get(s)
+                                    o_id = node_cache.get(o)
+                                    if s_id and o_id:
+                                        await self.neo4j_store.create_relationship(
+                                            from_node=s_id,
+                                            to_node=o_id,
+                                            rel_type=p.upper().replace(" ", "_"),
+                                            properties={"source": "promotion"},
+                                        )
+                    except Exception as e:
+                        logger.error(f"Promotion: Neo4j graph write failed for {mem.event_id}: {e}")
+
                 try:
                     await self.mid_term_log_store.update_promotion_status(mem.event_id, PromotionStatus.PROMOTED.value)
                 except Exception:
                     logger.exception("Promotion: failed to update promotion status")
-                    # Continue with next memory
-                # 5. Log a promotion event (soft log)
+
                 logger.info(f"Promoted memory {mem.event_id} to long-term storage")
 
         except Exception:

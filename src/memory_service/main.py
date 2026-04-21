@@ -1,12 +1,11 @@
 """
 主应用入口 - FastAPI Application
 
-v0.0.3 版本：
-- 优化的决策流程
-- 极速通道(≤100ms for 50% requests)
-- 并行召回
-- 智能路由
-- 改进的编排器
+v0.0.4 版本：
+- 基于 NLP（HanLP）自编排内核
+- 移除 LLM 依赖
+- 结构化记忆处理
+- 多维度查询与过滤
 """
 
 import logging
@@ -21,6 +20,7 @@ from .api.routes import router as memory_router
 from .api.auth_routes import router as auth_router
 from .api.dashboard_routes import router as dashboard_router
 from .api.admin_routes import router as admin_router
+from .api.nlp_routes import router as nlp_router
 from .api.errors import (
     memory_service_exception_handler,
     generic_exception_handler,
@@ -28,37 +28,20 @@ from .api.errors import (
 from .core.exceptions import MemoryServiceError
 from .core.config import Config
 from .core.logging import setup_logging, get_request_logger
-from .application.orchestrator import ImprovedOrchestrator
 
 
 logger = logging.getLogger(__name__)
 
-# 全局编排器实例
-_orchestrator: Optional[ImprovedOrchestrator] = None
 _worker_manager = None
-
-
-def get_orchestrator() -> ImprovedOrchestrator:
-    """获取编排器实例"""
-    global _orchestrator
-    if _orchestrator is None:
-        raise RuntimeError("Orchestrator not initialized. Call lifespan first.")
-    return _orchestrator
 
 
 def validate_config(config: Config) -> None:
     """验证配置"""
     errors = []
 
-    if not config.llm:
-        errors.append("LLM configuration is required")
-
     has_databases = any([config.redis, config.postgres, config.qdrant, config.neo4j])
     if not has_databases:
         errors.append("At least one database must be configured")
-
-    if not config.embedding:
-        errors.append("Embedding configuration is required")
 
     if errors:
         error_message = "Configuration validation failed:\n" + "\n".join(f"  - {err}" for err in errors)
@@ -69,9 +52,9 @@ def validate_config(config: Config) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用生命周期管理"""
-    global _orchestrator
+    global _worker_manager
 
-    logger.info("Starting Memory Service v0.0.3 with optimized decision flow...")
+    logger.info("Starting Memory Service v0.0.4 with NLP kernel...")
 
     config = Config.get_instance()
 
@@ -80,13 +63,7 @@ async def lifespan(app: FastAPI):
 
         logger.info(f"Environment: {config.env}")
         logger.info(f"Log level: {config.log_level}")
-        orch = config.orchestration_dict()
-        logger.info(f"Fast path enabled: {orch.get('fast_path_enabled', True)}")
 
-        if config.llm:
-            logger.info(f"LLM: {config.llm.provider}/{config.llm.model}")
-        if config.embedding:
-            logger.info(f"Embedding: {config.embedding.provider}/{config.embedding.model}")
         if config.redis:
             logger.info(f"Redis: {config.redis.host}:{config.redis.port}")
         if config.postgres:
@@ -97,10 +74,6 @@ async def lifespan(app: FastAPI):
         if config.neo4j:
             logger.info(f"Neo4j: {config.neo4j.uri}")
 
-        # 初始化编排器
-        logger.info("Initializing orchestrator with improved decision flow...")
-
-        from .adapters import AdapterFactory
         from .stores import (
             RedisShortTermStore,
             PostgresMidTermLogStore,
@@ -110,18 +83,6 @@ async def lifespan(app: FastAPI):
         )
         from dataclasses import asdict
 
-        from .services import (
-            ImprovedRecallService,
-            RouterService,
-            RequestInterpreterV2,
-        )
-        from .services.fast_recall_service import FastRecallService
-
-        # 创建适配器
-        adapters = await AdapterFactory.create_all_adapters(config.to_adapter_dict())
-        logger.info("✓ Adapters initialized")
-
-        # 创建存储
         stores = {}
         if config.redis:
             stores["redis"] = RedisShortTermStore(asdict(config.redis))
@@ -135,57 +96,6 @@ async def lifespan(app: FastAPI):
 
         logger.info("✓ Stores initialized")
 
-        orch_cfg = config.orchestration_dict()
-
-        # 创建服务
-        recall_service = ImprovedRecallService(
-            redis_store=stores.get("redis"),
-            postgres_log_store=stores.get("postgres_log"),
-            qdrant_store=stores.get("qdrant"),
-            postgres_fact_store=stores.get("postgres_fact"),
-            neo4j_store=stores.get("neo4j"),
-            embedding_adapter=adapters["embedding"],
-            config=orch_cfg,
-        )
-
-        fast_recall_service = FastRecallService(
-            redis_store=stores.get("redis"),
-            qdrant_store=stores.get("qdrant"),
-            reranker_adapter=adapters.get("reranker"),
-            embedding_adapter=adapters["embedding"],
-            config=config,
-        )
-
-        router_service = RouterService(
-            fast_recall_service=fast_recall_service,
-            config=config,
-        )
-
-        request_interpreter = RequestInterpreterV2(
-            llm_adapter=adapters["llm"],
-            config=orch_cfg,
-        )
-
-        logger.info("✓ Services initialized")
-
-        # 创建编排器
-        _orchestrator = ImprovedOrchestrator(
-            recall_service=recall_service,
-            router_service=router_service,
-            request_interpreter=request_interpreter,
-            redis_store=stores.get("redis"),
-            postgres_log_store=stores.get("postgres_log"),
-            qdrant_store=stores.get("qdrant"),
-            postgres_fact_store=stores.get("postgres_fact"),
-            neo4j_store=stores.get("neo4j"),
-            llm_adapter=adapters["llm"],
-            embedding_adapter=adapters["embedding"],
-            reranker_adapter=adapters.get("reranker"),
-            config=orch_cfg,
-        )
-
-        logger.info("✓ Orchestrator initialized with optimized decision flow")
-
         # 注册后台 Workers
         from .workers.worker_manager import WorkerManager
         from .workers.promotion_worker import PromotionWorker
@@ -194,24 +104,23 @@ async def lifespan(app: FastAPI):
 
         _worker_manager = WorkerManager()
 
-        # Promotion Worker
+        # Promotion Worker (NLP-based, no LLM required)
         promotion_worker = PromotionWorker(
             stores={
                 "mid_term_log_store": stores.get("postgres_log"),
                 "qdrant_store": stores.get("qdrant"),
                 "postgres_fact_store": stores.get("postgres_fact"),
+                "neo4j_store": stores.get("neo4j"),
             },
-            llm_adapter=adapters.get("llm"),
-            embedding_adapter=adapters.get("embedding"),
-            config=orch_cfg,
+            embedding_adapter=None,
+            config={},
         )
         _worker_manager.register(promotion_worker)
 
-        # Log Summary Worker
+        # Log Summary Worker (NLP-based, no LLM required)
         log_summary_worker = LogSummaryWorker(
             postgres_log_store=stores.get("postgres_log"),
-            llm_adapter=adapters.get("llm"),
-            config=orch_cfg,
+            config={},
         )
         _worker_manager.register(log_summary_worker)
 
@@ -219,14 +128,14 @@ async def lifespan(app: FastAPI):
         cleanup_worker = ExpiredDataCleanupWorker(
             redis_store=stores.get("redis"),
             postgres_log_store=stores.get("postgres_log"),
-            config=orch_cfg,
+            config={},
         )
         _worker_manager.register(cleanup_worker)
 
         await _worker_manager.start_all()
         logger.info("✓ Background workers started")
 
-        logger.info("🚀 v0.0.3 ready to serve requests!")
+        logger.info("🚀 v0.0.4 ready to serve requests with NLP kernel!")
 
         yield
 
@@ -244,17 +153,11 @@ async def lifespan(app: FastAPI):
             except Exception as e:
                 logger.error(f"Error stopping workers: {e}")
 
-        # 清理资源
-        if _orchestrator:
-            # 关闭所有存储连接
-            for store in stores.values():
-                try:
-                    await store.close()
-                except Exception as e:
-                    logger.error(f"Error closing store: {e}")
-
-            # 关闭所有适配器
-            await AdapterFactory.close_all(adapters)
+        try:
+            from .stores import close_all_stores
+            close_all_stores()
+        except (ImportError, AttributeError):
+            pass
 
         logger.info("Shutdown complete")
 
@@ -268,14 +171,12 @@ def create_app(config: Config = None) -> FastAPI:
 
     app = FastAPI(
         title="Multi-Agent Memory Service",
-        description="Universal memory service for AI agents - v0.0.3 with optimized decision flow",
-        version="0.0.3",
+        description="Universal memory service for AI agents - v0.0.4 with NLP kernel",
+        version="0.0.4",
         lifespan=lifespan,
     )
 
     # CORS 中间件
-    # 注意: allow_origins=["*"] 与 allow_credentials=True 不兼容
-    # 开发环境允许所有源但不带 credentials；生产环境应配置具体域名
     cors_origins = os.environ.get("CORS_ORIGINS", "").split(",") if os.environ.get("CORS_ORIGINS") else ["*"]
     app.add_middleware(
         CORSMiddleware,
@@ -295,8 +196,6 @@ def create_app(config: Config = None) -> FastAPI:
         import time
 
         start_time = time.time()
-
-        # 生成 request_id
         request_id = request.headers.get("X-Request-ID", f"req_{int(time.time() * 1000)}")
 
         logger.info(f"Request: {request.method} {request.url.path} (ID: {request_id})")
@@ -310,9 +209,7 @@ def create_app(config: Config = None) -> FastAPI:
                 extra={"request_id": request_id},
             )
 
-            # 添加 request_id 到响应头
             response.headers["X-Request-ID"] = request_id
-
             return response
 
         except Exception as e:
@@ -329,29 +226,25 @@ def create_app(config: Config = None) -> FastAPI:
     app.include_router(auth_router)
     app.include_router(dashboard_router)
     app.include_router(admin_router)
+    app.include_router(nlp_router)
 
     # 根路径
     @app.get("/")
     async def root():
         return {
             "service": "Multi-Agent Memory Service",
-            "version": "0.0.3",
+            "version": "0.0.4",
             "status": "running",
+            "kernel": "NLP (HanLP)",
             "docs": "/docs",
             "features": [
                 "✓ Three-tier memory architecture",
-                "✓ Multi-source parallel recall",
-                "✓ Optimized decision flow",
-                "✓ Fast path for simple queries (≤100ms)",
-                "✓ Smart routing (50% fast path coverage)",
+                "✓ NLP-based structured processing",
+                "✓ HanLP entity extraction",
+                "✓ Multi-dimensional filtering",
+                "✓ Semantic chunking",
                 "✓ Token-based permissions",
             ],
-            "performance": {
-                "fast_path_p50": "≤100ms",
-                "standard_path_p95": "≤1500ms",
-                "fast_path_coverage": "50%",
-                "concurrent_qps": "100",
-            },
         }
 
     return app

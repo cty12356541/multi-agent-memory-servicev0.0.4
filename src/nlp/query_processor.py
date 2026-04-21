@@ -10,8 +10,10 @@ Uses HanLP for:
 This module does NOT call any LLM APIs - completely LLM-free.
 """
 
+import calendar
 import logging
 import re
+from datetime import datetime, timedelta
 from typing import Optional
 
 from .hanlp_engine import get_hanlp_engine
@@ -44,6 +46,24 @@ class QueryProcessor:
         "删除": ["移除", "去掉", "清除"],
         "查询": ["搜索", "查找", "获取", "检索"],
     }
+
+    VERB_EXPANSIONS = {
+        "查看": ["查询", "搜索", "检索"],
+        "修改": ["更改", "更新", "变更"],
+        "添加": ["新增", "增加"],
+        "删除": ["移除", "清除"],
+        "安装": ["部署", "配置"],
+        "启动": ["运行", "开启"],
+    }
+
+    ENTITY_TYPE_EXPANSIONS = {
+        "PERSON": ["人名", "人物"],
+        "LOCATION": ["地点", "位置"],
+        "ORGANIZATION": ["组织", "公司", "机构"],
+    }
+
+    LIST_KEYWORDS = {"哪些", "所有", "列表", "分别", "各个", "多次"}
+    TIME_KEYWORDS = {"今天", "昨天", "上周", "本月", "最近", "之前", "之后", "以来"}
     
     # Time pattern mappings
     TIME_MAPPINGS = {
@@ -91,23 +111,15 @@ class QueryProcessor:
             }
         """
         if not query:
-            return {"original": query, "entities": [], "actions": [], "time_range": None, "rewritten": query, "filters": {}}
-        
-        # Step 1: Core entity extraction
+            return {"original": query, "entities": [], "actions": [], "time_range": None, "rewritten": query, "filters": {}, "intent": {"intent": "fact_query", "confidence": 0.0}}
+
+        intent = self.classify_intent(query)
         entities = self.extract_core_entities(query)
-        
-        # Step 2: Action extraction
         actions = self.extract_actions(query)
-        
-        # Step 3: Time range
         time_range = self.extract_time_range(query)
-        
-        # Step 4: Query expansion
         rewritten = self.rewrite_query(query, entities)
-        
-        # Step 5: Build filters
         filters = self.build_filters(entities, time_range, actions)
-        
+
         return {
             "original": query,
             "entities": entities,
@@ -115,8 +127,20 @@ class QueryProcessor:
             "time_range": time_range,
             "rewritten": rewritten,
             "filters": filters,
+            "intent": intent,
         }
     
+    def classify_intent(self, query: str) -> dict:
+        has_question = "？" in query or "?" in query
+        if any(kw in query for kw in self.LIST_KEYWORDS) and has_question:
+            return {"intent": "list_query", "confidence": 0.9}
+        if any(kw in query for kw in self.TIME_KEYWORDS) and not any(kw in query for kw in self.LIST_KEYWORDS):
+            return {"intent": "time_query", "confidence": 0.85}
+        entities_raw = self.hanlp.extract_entities(query)
+        if len(entities_raw) >= 2:
+            return {"intent": "relation_query", "confidence": 0.8}
+        return {"intent": "fact_query", "confidence": 0.6}
+
     def extract_core_entities(self, text: str) -> list[str]:
         """
         Extract core entities using NER.
@@ -125,9 +149,7 @@ class QueryProcessor:
             List of entity strings
         """
         entities_raw = self.hanlp.extract_entities(text)
-        
-        # Extract just the entity names
-        return [entity for entity, _ in entities_raw]
+        return [entity for entity, etype, conf in entities_raw]
     
     def extract_actions(self, text: str) -> list[str]:
         """
@@ -147,53 +169,124 @@ class QueryProcessor:
         return actions
     
     def extract_time_range(self, text: str) -> Optional[dict]:
-        """
-        Extract time range from query.
-        
-        Returns:
-            Dict with type and value, e.g. {"type": "days", "value": -1}
-        """
-        # Check each time word
         for time_word, mapping in self.TIME_MAPPINGS.items():
             if time_word in text:
                 return {"type": mapping[0], "value": mapping[1], "match": time_word}
-        
-        # Also try regex for numeric dates
-        import re
+
+        today = datetime.now().date()
+
+        m = re.search(r"最近(\d+)(天|周|月)", text)
+        if m:
+            n = int(m.group(1))
+            unit = m.group(2)
+            if unit == "天":
+                start = today - timedelta(days=n)
+            elif unit == "周":
+                start = today - timedelta(weeks=n)
+            else:
+                start = today - timedelta(days=n * 30)
+            return {"type": "range", "start": start.isoformat(), "end": today.isoformat()}
+
+        m = re.search(r"(\d+)天内", text)
+        if m:
+            n = int(m.group(1))
+            start = today - timedelta(days=n)
+            return {"type": "range", "start": start.isoformat(), "end": today.isoformat()}
+
+        m = re.search(r"(.+?)(之前|以前)", text)
+        if m:
+            ref_text = m.group(1).strip()
+            ref_date = self._parse_ref_date(ref_text, today)
+            if ref_date:
+                return {"type": "range", "start": None, "end": ref_date.isoformat()}
+
+        m = re.search(r"(.+?)(之后|以后)", text)
+        if m:
+            ref_text = m.group(1).strip()
+            ref_date = self._parse_ref_date(ref_text, today)
+            if ref_date:
+                return {"type": "range", "start": ref_date.isoformat(), "end": None}
+
+        m = re.search(r"从(.+?)[到至](.+?)[的]?$", text)
+        if m:
+            start_text = m.group(1).strip()
+            end_text = m.group(2).strip().rstrip("的")
+            start_date = self._parse_ref_date(start_text, today)
+            end_date = self._parse_ref_date(end_text, today)
+            if start_date or end_date:
+                return {"type": "range", "start": start_date.isoformat() if start_date else None, "end": end_date.isoformat() if end_date else None}
+
         patterns = [
-            r"(\d{4})[年/-](\d{1,2})",  # 2023-05
-            r"(\d{4})年",  # 2023年
+            r"(\d{4})[年/-](\d{1,2})",
+            r"(\d{4})年",
         ]
-        
         for pattern in patterns:
             match = re.search(pattern, text)
             if match:
                 return {"type": "date", "match": match.group(0)}
-        
+
+        return None
+
+    def _parse_ref_date(self, text: str, today: datetime.date) -> Optional[datetime.date]:
+        if not text:
+            return None
+        for time_word, mapping in self.TIME_MAPPINGS.items():
+            if time_word in text:
+                unit, offset = mapping
+                if unit == "days":
+                    return today + timedelta(days=offset)
+                elif unit == "weeks":
+                    return today + timedelta(weeks=offset)
+                elif unit == "months":
+                    month = today.month + offset
+                    year = today.year
+                    while month > 12:
+                        month -= 12
+                        year += 1
+                    while month < 1:
+                        month += 12
+                        year -= 1
+                    max_day = calendar.monthrange(year, month)[1]
+                    day = min(today.day, max_day)
+                    return today.replace(year=year, month=month, day=day)
+                elif unit == "years":
+                    return today.replace(year=today.year + offset)
+        m = re.search(r"(\d{4})[年/-](\d{1,2})", text)
+        if m:
+            return today.replace(year=int(m.group(1)), month=int(m.group(2)), day=1)
+        m = re.search(r"(\d{4})年", text)
+        if m:
+            return today.replace(year=int(m.group(1)), month=1, day=1)
         return None
     
     def rewrite_query(self, query: str, entities: list[str]) -> str:
-        """
-        Expand query using synonyms and related terms.
-        
-        Uses rule-based expansion (NOT LLM).
-        """
         expanded = set([query])
-        
+        expansion_candidates = []
+
         for entity in entities:
-            # Add synonyms
             if entity in self.SYNONYMS:
                 expanded.update(self.SYNONYMS[entity])
-            
-            # Also check for partial matches
             for key, synonyms in self.SYNONYMS.items():
                 if key in entity or entity in key:
                     expanded.update(synonyms)
-        
-        # Join expansions with OR
+
+        entities_raw = self.hanlp.extract_entities(query)
+        for entity_text, etype, conf in entities_raw:
+            if etype in self.ENTITY_TYPE_EXPANSIONS:
+                for exp_word in self.ENTITY_TYPE_EXPANSIONS[etype]:
+                    expansion_candidates.append((exp_word, conf))
+
+        for verb, expansions in self.VERB_EXPANSIONS.items():
+            if verb in query:
+                for exp_word in expansions:
+                    expansion_candidates.append((exp_word, 0.7))
+
+        expansion_candidates.sort(key=lambda x: x[1], reverse=True)
+        for word, _ in expansion_candidates[:8]:
+            expanded.add(word)
+
         parts = list(expanded)
-        rewritten = " OR ".join(parts[:5])  # Limit to 5 parts
-        
+        rewritten = " OR ".join(parts[:5])
         return rewritten
     
     def build_filters(

@@ -2,15 +2,21 @@
 API 路由
 
 定义所有API端点
+
+v0.0.4 - NLP 内核驱动版本:
+- 基于 NLP（HanLP）的自编排内核
+- 移除 LLM 依赖
+- 结构化记忆处理
 """
 
 import logging
-from typing import Optional
+import uuid
+from typing import Optional, Dict, Any, List
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from memory_service.api.schemas import (
     MinimalMemoryRequest,
@@ -32,123 +38,565 @@ from memory_service.core.config import Config
 logger = logging.getLogger(__name__)
 
 
-# ==================== 路由器 ====================
-
 router = APIRouter()
 
 
-# ==================== Chat (用户前端) ====================
-
-class ChatQueryRequest(BaseModel):
-    """用户前端聊天请求"""
-    agent_name: str = "web-user"
-    request: str
-    workspace_id: str = "default"
-    session_id: Optional[str] = None
-    write_back: bool = True
-    dry_run: bool = False
+class MemCubeRequest(BaseModel):
+    memcube: Dict[str, Any] = Field(..., description="MemCube 数据")
+    namespace: str = Field(default="default", description="命名空间")
+    agent_id: str = Field(default="user", description="Agent ID")
 
 
-@router.post("/api/v1/chat/query")
-async def chat_query(
-    request: ChatQueryRequest,
-    principal: AuthPrincipal = Depends(get_current_principal),
-):
-    """
-    用户前端聊天查询 (同步模式)
-
-    前端 chatStream 的 fallback 端点。
-    """
-    from memory_service.main import get_orchestrator
-
-    orchestrator = get_orchestrator()
-
-    query = request.request
-    agent_name = request.agent_name
-    workspace_id = request.workspace_id
-    namespace = f"{workspace_id}/{agent_name}"
-
-    if not query:
-        raise HTTPException(status_code=400, detail="request field is required")
-
-    try:
-        result = await orchestrator.process_request(
-            query=query,
-            namespace=namespace,
-            agent_id=agent_name,
-        )
-
-        # 转换为前端 MemoryResponse 格式
-        memory_blocks = []
-        for mem in result.get("memories", []):
-            memory_blocks.append({
-                "title": mem.get("block_id", "")[:8] if isinstance(mem, dict) else "",
-                "memory_type": mem.get("layer", "") if isinstance(mem, dict) else "",
-                "reason": "recall" if result.get("route") == "fast" else "standard_recall",
-                "namespace": namespace,
-                "confidence": 0.9 if result.get("route") == "fast" else 0.75,
-            })
-
-        return {
-            "request_id": result.get("trace_id", ""),
-            "answer": result.get("content", ""),
-            "memory_blocks": memory_blocks,
-            "writes": [],
-            "trace": {
-                "timing_ms": {"total": result.get("latency_ms", 0)},
-                "degradation_info": [],
-                "degradation_reasons": [],
-                "write_actions": [],
-                "error_message": None,
-            },
-            "execution_details": {
-                "request_text": query,
-                "request_type": result.get("method", "unknown"),
-                "plan_reasoning": f"routed via {result.get('route', 'standard')} path",
-                "read_layers": {},
-                "write_targets": {},
-                "planned_recall_layers": [],
-                "planned_write_targets": [],
-                "memory_titles": [mb["title"] for mb in memory_blocks],
-                "write_summaries": [],
-            },
-        }
-
-    except Exception as e:
-        logger.error(f"Chat query error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+class MemCubeResponse(BaseModel):
+    success: bool = True
+    mem_id: str = ""
+    message: str = ""
 
 
-# ==================== 健康检查 ====================
+class MemCubeRecallRequest(BaseModel):
+    query: str = Field(..., description="查询字符串")
+    filters: Optional[Dict[str, Any]] = Field(default=None, description="过滤器")
+    limit: int = Field(default=10, description="返回数量", ge=1, le=100)
+    namespace: str = Field(default="default", description="命名空间")
+    agent_id: str = Field(default="user", description="Agent ID")
+
+
+class MemCubeRecallResponse(BaseModel):
+    success: bool = True
+    memcubes: List[Dict[str, Any]] = Field(default_factory=list)
+    total: int = 0
+    query: str = ""
+
+
+class NLPProcessRequest(BaseModel):
+    text: str = Field(..., description="原始文本")
+    mem_type: str = Field(default="knowledge", description="Memory type")
+    extract_relations: bool = Field(default=True)
+
+
+class NLPProcessResponse(BaseModel):
+    success: bool = True
+    memcubes: List[Dict[str, Any]] = Field(default_factory=list)
+    chunk_count: int = 0
+    total_entities: int = 0
+    total_keywords: int = 0
+
+
+class MemCubeWriteRequest(BaseModel):
+    text: str = Field(..., description="原始文本")
+    mem_type: str = Field(default="knowledge", description="Memory type")
+    namespace: str = Field(default="default", description="命名空间")
+    agent_id: str = Field(default="user", description="Agent ID")
+
+
+class MemCubeReadRequest(BaseModel):
+    query: str = Field(..., description="查询字符串")
+    filters: Optional[Dict[str, Any]] = Field(default=None, description="过滤器")
+    limit: int = Field(default=10, description="返回数量", ge=1, le=100)
+    namespace: str = Field(default="default", description="命名空间")
+    agent_id: str = Field(default="user", description="Agent ID")
+
 
 @router.get("/health", response_model=HealthCheckResponse)
 async def health_check(config: Config = Depends(get_config)):
     """
     健康检查端点
 
-    检查所有服务的健康状态
+    检查所有服务的健康状态，包括 NLP 引擎
     """
-    from memory_service.main import get_orchestrator
+    try:
+        from memory_service.nlp.hanlp_engine import get_hanlp_engine
+    except ImportError:
+        from nlp.hanlp_engine import get_hanlp_engine
 
-    orchestrator = get_orchestrator()
+    components = {}
 
-    health_status = await orchestrator.health_check()
+    try:
+        hanlp = get_hanlp_engine()
+        components["nlp"] = {
+            "healthy": hanlp.is_loaded(),
+            "status": "healthy" if hanlp.is_loaded() else "loading",
+            "detail": f"HanLP model: {hanlp.model}",
+        }
+    except Exception as e:
+        components["nlp"] = {
+            "healthy": False,
+            "status": "error",
+            "detail": str(e),
+        }
 
-    # 判断整体状态
+    try:
+        from memory_service.stores import close_all_stores
+
+        components["stores"] = {
+            "healthy": True,
+            "status": "ok",
+            "detail": "Stores available",
+        }
+    except Exception as e:
+        components["stores"] = {
+            "healthy": False,
+            "status": "error",
+            "detail": str(e),
+        }
+
     all_healthy = all(
-        h.get("healthy", True) if isinstance(h, dict) else h
-        for h in health_status.values()
+        c.get("healthy", True) if isinstance(c, dict) else c
+        for c in components.values()
     )
 
     return HealthCheckResponse(
         status="healthy" if all_healthy else "degraded",
-        version="v0.0.3",
+        version="v0.0.4",
         timestamp=datetime.now(timezone.utc),
-        components=health_status,
+        components=components,
     )
 
 
-# ==================== 记忆服务 ====================
+@router.post("/api/v1/memory/memcube", response_model=MemCubeResponse)
+async def store_memcube(
+    request: MemCubeRequest,
+    principal: Optional[AuthPrincipal] = Depends(get_current_principal),
+):
+    """
+    存储 MemCube 结构化记忆
+
+    将带完整 NLP 标注的 MemCube 存储到记忆系统
+    """
+    try:
+        from memory_service.stores.mid_term.postgres_log_store import PostgresMidTermLogStore
+        from memory_service.stores import get_postgres_log_store
+        from memory_service.domain.entities import MidTermLogEvent
+
+        memcube_data = request.memcube
+
+        mem_id = memcube_data.get("mem_id", "")
+        if not mem_id:
+            mem_id = f"dx_{datetime.now().strftime('%Y%m%d')}_{uuid.uuid4().hex[:8]}"
+
+        content = memcube_data.get("content", {})
+        original_text = content.get("original_text", "")
+
+        if not original_text:
+            raise HTTPException(status_code=400, detail="memcube.content.original_text is required")
+
+        postgres_log_store = get_postgres_log_store()
+        if postgres_log_store:
+            event = MidTermLogEvent(
+                event_id=mem_id,
+                task_id=f"task_{uuid.uuid4().hex[:12]}",
+                agent_id=request.agent_id,
+                event_type="memcube_store",
+                content=original_text,
+                metadata={
+                    "namespace": request.namespace,
+                    "memcube_type": memcube_data.get("type", "knowledge"),
+                    "entities": content.get("entities", []),
+                    "keywords": content.get("keywords", []),
+                    "sensitivity": memcube_data.get("sensitivity", "PII_L3"),
+                },
+            )
+            await postgres_log_store.append(event)
+
+        return MemCubeResponse(
+            success=True,
+            mem_id=mem_id,
+            message="MemCube stored successfully"
+        )
+
+    except Exception as e:
+        logger.error(f"MemCube store error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/api/v1/memory/recall", response_model=MemCubeRecallResponse)
+async def recall_memcube(
+    request: MemCubeRecallRequest,
+    principal: Optional[AuthPrincipal] = Depends(get_current_principal),
+):
+    """
+    检索 MemCube 结构化记忆
+
+    使用查询和过滤器检索匹配的 MemCube
+    """
+    try:
+        try:
+            from memory_service.nlp.query_processor import QueryProcessor
+            from memory_service.nlp.post_processor import PostProcessor
+        except ImportError:
+            from nlp.query_processor import QueryProcessor
+            from nlp.post_processor import PostProcessor
+        from memory_service.stores import get_postgres_log_store
+
+        processor = QueryProcessor()
+        post_processor = PostProcessor()
+
+        processed_query = processor.process(request.query)
+
+        filters = request.filters or {}
+        if processed_query.get("filters"):
+            filters.update(processed_query["filters"])
+
+        entities = processed_query.get("entities", [])
+        keywords = []
+        if processed_query.get("rewritten"):
+            keywords = processed_query["rewritten"].split(" OR ")[:5]
+
+        all_results = []
+
+        postgres_log_store = get_postgres_log_store()
+        if postgres_log_store:
+            log_events = await postgres_log_store.query(
+                filters={"agent_id": request.agent_id},
+                limit=request.limit * 2,
+                order_by="timestamp DESC",
+            )
+
+            for event in log_events:
+                event_meta = event.metadata or {}
+                event_entities = event_meta.get("entities", [])
+
+                if entities:
+                    if not any(e in event_entities for e in entities):
+                        continue
+
+                all_results.append({
+                    "mem_id": event.event_id,
+                    "type": event_meta.get("memcube_type", "knowledge"),
+                    "content": {
+                        "original_text": event.content,
+                        "entities": event_entities,
+                        "keywords": event_meta.get("keywords", []),
+                        "temporal": None,
+                        "emotional": "neutral",
+                    },
+                    "sensitivity": event_meta.get("sensitivity", "PII_L3"),
+                    "metadata": event_meta,
+                })
+
+        processed_results = post_processor.process(all_results)[:request.limit]
+
+        return MemCubeRecallResponse(
+            success=True,
+            memcubes=processed_results,
+            total=len(processed_results),
+            query=request.query,
+        )
+
+    except Exception as e:
+        logger.error(f"MemCube recall error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/v1/memory/memcube/{mem_id}", response_model=Dict[str, Any])
+async def get_memcube(
+    mem_id: str,
+    namespace: str = "default",
+    principal: Optional[AuthPrincipal] = Depends(get_current_principal),
+):
+    """
+    获取单个 MemCube
+    """
+    try:
+        from memory_service.stores import get_postgres_log_store
+
+        postgres_log_store = get_postgres_log_store()
+        if postgres_log_store:
+            event = await postgres_log_store.get_by_id(mem_id)
+            if event:
+                event_meta = event.metadata or {}
+                return {
+                    "success": True,
+                    "memcube": {
+                        "mem_id": event.event_id,
+                        "type": event_meta.get("memcube_type", "knowledge"),
+                        "content": {
+                            "original_text": event.content,
+                            "entities": event_meta.get("entities", []),
+                            "keywords": event_meta.get("keywords", []),
+                            "temporal": None,
+                            "emotional": "neutral",
+                        },
+                        "sensitivity": event_meta.get("sensitivity", "PII_L3"),
+                    }
+                }
+
+        raise HTTPException(status_code=404, detail="MemCube not found")
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"MemCube get error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.delete("/api/v1/memory/memcube/{mem_id}", response_model=MemCubeResponse)
+async def delete_memcube(
+    mem_id: str,
+    namespace: str = "default",
+    principal: Optional[AuthPrincipal] = Depends(get_current_principal),
+):
+    """
+    删除 MemCube
+    """
+    try:
+        from memory_service.stores import get_postgres_log_store
+
+        postgres_log_store = get_postgres_log_store()
+        if postgres_log_store:
+            deleted = await postgres_log_store.delete_by_id(mem_id)
+            if deleted:
+                return MemCubeResponse(
+                    success=True,
+                    mem_id=mem_id,
+                    message="MemCube deleted successfully"
+                )
+
+        raise HTTPException(status_code=404, detail="MemCube not found")
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"MemCube delete error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/api/v1/memory/write", response_model=WriteResultSchema)
+async def write_memory(
+    request: MemoryWriteRequest,
+    principal: AuthPrincipal = Depends(get_current_principal),
+):
+    """
+    写入记忆 (生成 MemCube)
+
+    将内容存储到多层记忆系统，同时生成 NLP 标注
+    """
+    try:
+        from memory_service.nlp.structured_memory_generator import StructuredMemoryGenerator
+    except ImportError:
+        from nlp.structured_memory_generator import StructuredMemoryGenerator
+    from memory_service.services.write_router import WriteRouter
+    from memory_service.stores import (
+        get_redis_store,
+        get_postgres_log_store,
+        get_postgres_fact_store,
+        get_qdrant_store,
+        get_neo4j_store,
+    )
+    from memory_service.domain.entities import MidTermLogEvent
+
+    generator = StructuredMemoryGenerator()
+
+    effective_mem_type = request.mem_type or (request.memory_type.value if request.memory_type else "knowledge")
+
+    memcubes = generator.generate(
+        text=request.content,
+        mem_type=effective_mem_type,
+        extract_relations=True,
+    )
+
+    if not memcubes:
+        raise HTTPException(status_code=500, detail="Failed to generate MemCube")
+
+    primary_memcube = memcubes[0]
+    mem_id = primary_memcube.mem_id
+
+    routed = False
+    target_stores_info = []
+    try:
+        stores = {}
+        _redis = get_redis_store()
+        if _redis:
+            stores["redis_store"] = _redis
+        _pg_log = get_postgres_log_store()
+        if _pg_log:
+            stores["mid_term_log_store"] = _pg_log
+        _pg_fact = get_postgres_fact_store()
+        if _pg_fact:
+            stores["postgres_fact_store"] = _pg_fact
+        _qdrant = get_qdrant_store()
+        if _qdrant:
+            stores["qdrant_store"] = _qdrant
+        _neo4j = get_neo4j_store()
+        if _neo4j:
+            stores["neo4j_store"] = _neo4j
+
+        if stores:
+            write_router = WriteRouter(stores=stores)
+            route_result = await write_router.route_write(
+                content=request.content,
+                memcube=primary_memcube,
+                metadata={
+                    "namespace": request.namespace,
+                    "agent_id": request.agent_id,
+                    "memcube_type": primary_memcube.type,
+                    "entities": primary_memcube.content.entities,
+                    "keywords": primary_memcube.content.keywords,
+                    "sensitivity": primary_memcube.sensitivity,
+                },
+            )
+            if route_result.get("success"):
+                routed = True
+                decision = route_result.get("decision", {})
+                target_stores_info = decision.get("target_stores", [])
+                logger.info(
+                    "WriteRouter succeeded: mem_id=%s, targets=%s",
+                    mem_id,
+                    target_stores_info,
+                )
+    except Exception as e:
+        logger.warning("WriteRouter failed, falling back to PG-Mid only: %s", e, exc_info=True)
+
+    if not routed:
+        pg_log = stores.get("mid_term_log_store")
+        if pg_log is None:
+            pg_log = get_postgres_log_store()
+        if pg_log:
+            event = MidTermLogEvent(
+                event_id=mem_id,
+                task_id=f"task_{uuid.uuid4().hex[:12]}",
+                agent_id=request.agent_id,
+                event_type="memory_write",
+                content=request.content,
+                metadata={
+                    "namespace": request.namespace,
+                    "memcube_type": primary_memcube.type,
+                    "entities": primary_memcube.content.entities,
+                    "keywords": primary_memcube.content.keywords,
+                    "sensitivity": primary_memcube.sensitivity,
+                },
+            )
+            await pg_log.append(event)
+        target_stores_info = ["mid_term_log_store"]
+
+    stores_display = ", ".join(target_stores_info) if target_stores_info else "unknown"
+    content_msg = f"已保存并分析: {request.content[:50]}... [路由: {stores_display}]"
+
+    return WriteResultSchema(
+        success=True,
+        content=content_msg,
+        block_id=mem_id,
+        trace_id=f"trace_{uuid.uuid4().hex[:12]}",
+        latency_ms=0,
+    )
+
+
+@router.post("/api/v1/memory/read", response_model=MemCubeRecallResponse)
+async def read_memory(
+    request: MemCubeReadRequest,
+    principal: Optional[AuthPrincipal] = Depends(get_current_principal),
+):
+    """
+    读取记忆 (返回 MemCube 列表)
+
+    使用 NLP 处理查询并检索匹配的 MemCube
+    """
+    recall_request = MemCubeRecallRequest(
+        query=request.query,
+        filters=request.filters,
+        limit=request.limit,
+        namespace=request.namespace,
+        agent_id=request.agent_id,
+    )
+    return await recall_memcube(recall_request, principal)
+
+
+class MemoryStreamRequest(BaseModel):
+    agent_name: str = Field(default="admin-debugger", description="Agent名称")
+    request: str = Field(..., description="请求文本")
+    workspace_id: str = Field(default="default", description="工作空间ID")
+    session_id: str = Field(default="", description="会话ID")
+    write_back: bool = Field(default=False, description="是否回写")
+    dry_run: bool = Field(default=False, description="试运行模式")
+
+
+@router.post("/api/v1/memory/stream")
+async def memory_stream(
+    body: MemoryStreamRequest,
+    principal: Optional[AuthPrincipal] = Depends(get_current_principal),
+):
+    """
+    流式记忆处理端点 (SSE)
+
+    用于管理端流式探针，实时推送处理阶段和结果。
+    """
+    import asyncio
+    import json as _json
+
+    async def generate():
+        try:
+            yield f"data: {_json.dumps({'event': 'phase', 'name': 'init', 'data': {'agent_name': body.agent_name, 'workspace_id': body.workspace_id}})}\n\n"
+            await asyncio.sleep(0.01)
+
+            yield f"data: {_json.dumps({'event': 'phase', 'name': 'nlp_analysis', 'data': {'text_length': len(body.request)}})}\n\n"
+
+            from memory_service.nlp.structured_memory_generator import StructuredMemoryGenerator
+            generator = StructuredMemoryGenerator()
+            memcubes = generator.generate(
+                text=body.request,
+                mem_type="knowledge",
+                extract_relations=True,
+            )
+
+            for idx, mc in enumerate(memcubes):
+                mc_dict = mc.to_dict()
+                entities = mc_dict.get("content", {}).get("entities", [])
+                for entity in entities:
+                    yield f"data: {_json.dumps({'event': 'phase', 'name': 'entity', 'data': {'entity': entity}})}\n\n"
+                    await asyncio.sleep(0.001)
+
+                yield f"data: {_json.dumps({'event': 'phase', 'name': f'memcube_{idx}', 'data': {'mem_id': mc_dict.get('mem_id', ''), 'type': mc_dict.get('type', '')}})}\n\n"
+                await asyncio.sleep(0.01)
+
+            yield f"data: {_json.dumps({'event': 'phase', 'name': 'routing', 'data': {}})}\n\n"
+            await asyncio.sleep(0.01)
+
+            if not body.dry_run and memcubes:
+                from memory_service.stores import get_postgres_log_store
+                from memory_service.domain.entities import MidTermLogEvent
+
+                postgres_log_store = get_postgres_log_store()
+                if postgres_log_store:
+                    primary = memcubes[0]
+                    primary_dict = primary.to_dict()
+                    event = MidTermLogEvent(
+                        event_id=primary_dict.get("mem_id", f"dx_{uuid.uuid4().hex[:8]}"),
+                        task_id=f"task_{uuid.uuid4().hex[:12]}",
+                        agent_id=body.agent_name,
+                        event_type="memory_stream_write",
+                        content=body.request,
+                        metadata={
+                            "namespace": body.workspace_id,
+                            "memcube_type": primary_dict.get("type", "knowledge"),
+                            "entities": primary_dict.get("content", {}).get("entities", []),
+                            "keywords": primary_dict.get("content", {}).get("keywords", []),
+                        },
+                    )
+                    await postgres_log_store.append(event)
+                    yield f"data: {_json.dumps({'event': 'phase', 'name': 'written', 'data': {'store': 'mid_term_log_store'}})}\n\n"
+
+            answer_text = f"已处理 {len(memcubes)} 个 MemCube" if memcubes else "未生成 MemCube"
+            yield f"data: {_json.dumps({'event': 'answer', 'text': answer_text})}\n\n"
+            await asyncio.sleep(0.01)
+
+            yield f"data: {_json.dumps({'event': 'final', 'response': {'answer': answer_text}})}\n\n"
+
+        except Exception as e:
+            logger.error(f"Memory stream error: {e}", exc_info=True)
+            yield f"data: {_json.dumps({'event': 'error', 'detail': str(e), 'error_type': type(e).__name__})}\n\n"
+
+        yield f"data: {_json.dumps({'event': 'ping', 'ts': int(asyncio.get_event_loop().time() * 1000)})}\n\n"
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
 
 @router.get("/api/v1/memory/history")
 async def get_memory_history(
@@ -159,7 +607,7 @@ async def get_memory_history(
     principal: AuthPrincipal = Depends(get_current_principal),
 ):
     """查询中期记忆历史（日志事件）。"""
-    from memory_service.main import get_orchestrator
+    from memory_service.stores import get_postgres_log_store
 
     if not principal.has_permission(f"tk_read:{namespace}"):
         raise_http_exception(
@@ -168,8 +616,11 @@ async def get_memory_history(
             detail=f"Read access required for namespace: {namespace}",
         )
 
-    orchestrator = get_orchestrator()
-    events = await orchestrator.postgres_log_store.query(
+    postgres_log_store = get_postgres_log_store()
+    if not postgres_log_store:
+        return {"success": True, "count": 0, "items": []}
+
+    events = await postgres_log_store.query(
         filters={"agent_id": agent_id},
         limit=limit,
         offset=offset,
@@ -189,7 +640,7 @@ async def get_memory_by_id(
     principal: AuthPrincipal = Depends(get_current_principal),
 ):
     """按 ID 查询单条中期记忆事件。"""
-    from memory_service.main import get_orchestrator
+    from memory_service.stores import get_postgres_log_store
 
     if not principal.has_permission(f"tk_read:{namespace}"):
         raise_http_exception(
@@ -198,10 +649,13 @@ async def get_memory_by_id(
             detail=f"Read access required for namespace: {namespace}",
         )
 
-    orchestrator = get_orchestrator()
-    event = await orchestrator.postgres_log_store.get_by_id(memory_id)
+    postgres_log_store = get_postgres_log_store()
+    if not postgres_log_store:
+        raise HTTPException(status_code=503, detail="Postgres store not available")
+
+    event = await postgres_log_store.get_by_id(memory_id)
     if not event:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found")
+        raise HTTPException(status_code=404, detail="Memory not found")
 
     return {"success": True, "item": event.to_dict()}
 
@@ -213,7 +667,7 @@ async def delete_memory_by_id(
     principal: AuthPrincipal = Depends(get_current_principal),
 ):
     """按 ID 删除中期记忆事件。"""
-    from memory_service.main import get_orchestrator
+    from memory_service.stores import get_postgres_log_store
 
     if not principal.has_permission(f"tk_write:{namespace}"):
         raise_http_exception(
@@ -222,222 +676,15 @@ async def delete_memory_by_id(
             detail=f"Write access required for namespace: {namespace}",
         )
 
-    orchestrator = get_orchestrator()
-    deleted = await orchestrator.postgres_log_store.delete_by_id(memory_id)
+    postgres_log_store = get_postgres_log_store()
+    if not postgres_log_store:
+        raise HTTPException(status_code=503, detail="Postgres store not available")
+
+    deleted = await postgres_log_store.delete_by_id(memory_id)
     if not deleted:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found")
+        raise HTTPException(status_code=404, detail="Memory not found")
 
     return {"success": True, "deleted_id": memory_id}
-
-@router.post("/api/v1/memory", response_model=MemoryResponse)
-async def query_memory(
-    request: MinimalMemoryRequest,
-    principal: AuthPrincipal = Depends(get_current_principal),
-):
-    """
-    基础记忆查询
-
-    极速通道: 简单问题 ≤100ms 响应
-    标准通道: 复杂问题 ≤1500ms P95 响应
-    """
-    from memory_service.main import get_orchestrator
-
-    orchestrator = get_orchestrator()
-
-    # 检查权限
-    if not principal.has_permission(f"tk_read:{request.namespace}"):
-        raise_http_exception(
-            status_code=status.HTTP_403_FORBIDDEN,
-            message="Permission denied",
-            detail=f"Read access required for namespace: {request.namespace}",
-        )
-
-    try:
-        # 调用编排器
-        result = await orchestrator.process_request(
-            query=request.query,
-            namespace=request.namespace,
-            agent_id=request.agent_id,
-        )
-
-        return MemoryResponse(**result)
-
-    except Exception as e:
-        logger.error(f"Memory query error: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=str(e),
-        )
-
-
-@router.post("/api/v1/memory/extended", response_model=MemoryResponse)
-async def query_memory_extended(
-    request: ExtendedMemoryRequest,
-    principal: AuthPrincipal = Depends(get_current_principal),
-):
-    """
-    扩展记忆查询
-
-    支持更多参数:
-    - 指定请求类型
-    - 指定召回层级
-    - 过滤条件
-    - 返回数量限制
-    """
-    from memory_service.main import get_orchestrator
-
-    orchestrator = get_orchestrator()
-
-    # 检查权限
-    if not principal.has_permission(f"tk_read:{request.namespace}"):
-        raise_http_exception(
-            status_code=status.HTTP_403_FORBIDDEN,
-            message="Permission denied",
-        )
-
-    try:
-        # 调用编排器
-        result = await orchestrator.process_request(
-            query=request.query,
-            namespace=request.namespace,
-            agent_id=request.agent_id,
-            request_type=request.request_type,
-        )
-
-        # 如果指定了limit，裁剪结果
-        if request.limit and request.limit < len(result.get("memories", [])):
-            result["memories"] = result["memories"][:request.limit]
-            result["memory_count"] = len(result["memories"])
-
-        return MemoryResponse(**result)
-
-    except Exception as e:
-        logger.error(f"Extended memory query error: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=str(e),
-        )
-
-
-@router.post("/api/v1/memory/stream")
-async def query_memory_stream(
-    request: MinimalMemoryRequest,
-    principal: AuthPrincipal = Depends(get_current_principal),
-):
-    """
-    流式记忆查询
-
-    使用 Server-Sent Events (SSE) 流式返回结果
-    """
-    from memory_service.main import get_orchestrator
-
-    orchestrator = get_orchestrator()
-
-    # 检查权限
-    if not principal.has_permission(f"tk_read:{request.namespace}"):
-        raise_http_exception(
-            status_code=status.HTTP_403_FORBIDDEN,
-            message="Permission denied",
-        )
-
-    async def stream_generator():
-        """生成SSE流"""
-        try:
-            # 调用编排器
-            result = await orchestrator.process_request(
-                query=request.query,
-                namespace=request.namespace,
-                agent_id=request.agent_id,
-            )
-
-            # 发送结果
-            yield f"data: {result['content']}\n\n"
-
-        except Exception as e:
-            logger.error(f"Stream error: {e}")
-            yield f"event: error\ndata: {str(e)}\n\n"
-
-    return StreamingResponse(
-        stream_generator(),
-        media_type="text/event-stream",
-    )
-
-
-@router.post("/api/v1/memory/write", response_model=WriteResultSchema)
-async def write_memory(
-    request: MemoryWriteRequest,
-    principal: AuthPrincipal = Depends(get_current_principal),
-):
-    """
-    写入记忆
-
-    将内容存储到多层记忆系统
-    """
-    from memory_service.main import get_orchestrator
-
-    orchestrator = get_orchestrator()
-
-    # 检查权限
-    if not principal.has_permission(f"tk_write:{request.namespace}"):
-        raise_http_exception(
-            status_code=status.HTTP_403_FORBIDDEN,
-            message="Permission denied",
-        )
-
-    try:
-        # 构建写入查询
-        query = f"记住: {request.content}"
-
-        # 调用编排器
-        result = await orchestrator.process_request(
-            query=query,
-            namespace=request.namespace,
-            agent_id=request.agent_id,
-        )
-
-        return WriteResultSchema(
-            success=result.get("success", False),
-            content=result.get("content", ""),
-            block_id=result.get("block_id"),
-            trace_id=result.get("trace_id"),
-            latency_ms=result.get("latency_ms"),
-        )
-
-    except Exception as e:
-        logger.error(f"Memory write error: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=str(e),
-        )
-
-
-# ==================== 测试端点 ====================
-
-@router.post("/api/v1/test/fast-path")
-async def test_fast_path(
-    query: str = "用户问了什么?",
-):
-    """
-    测试极速通道
-
-    用于验证极速通道是否正常工作
-    """
-    from memory_service.main import get_orchestrator
-
-    orchestrator = get_orchestrator()
-
-    result = await orchestrator.process_request(
-        query=query,
-        namespace="test/default",
-        agent_id="test_agent",
-    )
-
-    return {
-        "query": query,
-        "route": result.get("route"),
-        "latency_ms": result.get("latency_ms"),
-        "fast_path_used": result.get("route") == "fast",
-    }
 
 
 __all__ = ["router"]

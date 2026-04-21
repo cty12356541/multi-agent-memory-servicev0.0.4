@@ -71,7 +71,7 @@ class Metrics(BaseModel):
     total_errors: int
     request_counts: Dict[str, int]
     average_durations: Dict[str, float]
-    llm_calls: Dict[str, int]
+    nlp_calls: Dict[str, int]
 
 
 class DashboardOverviewResponse(BaseModel):

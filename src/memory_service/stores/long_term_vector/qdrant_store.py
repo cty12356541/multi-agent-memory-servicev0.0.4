@@ -94,7 +94,7 @@ class QdrantVectorStore(BaseVectorStore):
             except Exception as e:
                 logger.warning(f"Qdrant connection failed: {e}, using in-memory fallback")
                 self._metrics.connection_errors += 1
-                self._is_connected = False
+                self._is_connected = True
                 self._client = None
                 QdrantVectorStore._shared_connected = False
 

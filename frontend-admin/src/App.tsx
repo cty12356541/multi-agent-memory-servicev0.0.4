@@ -9,7 +9,9 @@ import {
   type RequestItem,
   type StreamDebugEvent,
   type UsersResponse,
+  type NLPHealthResponse,
 } from './api'
+import { Pagination } from './components/Pagination'
 
 const requestTypeLabels: Record<string, string> = {
   query: '查询',
@@ -58,6 +60,8 @@ const statusLabels: Record<string, string> = {
   idle: '空闲',
   up: '正常',
   down: '异常',
+  healthy: '健康',
+  loading: '加载中',
 }
 
 
@@ -120,6 +124,7 @@ function App() {
   const [streamProbeEvents, setStreamProbeEvents] = useState<
     Array<{ ts: string; summary: string }>
   >([])
+  const [nlpHealth, setNlpHealth] = useState<NLPHealthResponse | null>(null)
   
   // 请求追踪分页相关状态
   const [currentPage, setCurrentPage] = useState(1)
@@ -212,6 +217,12 @@ function App() {
         if (view === 'overview') {
           const data = await api.overview(access)
           setOverview(data)
+          try {
+            const nlp = await api.nlpHealth()
+            setNlpHealth(nlp)
+          } catch {
+            setNlpHealth(null)
+          }
         }
         if (view === 'requests') {
           const data = await api.requests(access)
@@ -530,6 +541,13 @@ function App() {
                     <small>{item.detail}</small>
                   </div>
                 ))}
+                {nlpHealth ? (
+                  <div className={`health-pill ${nlpHealth.status}`}>
+                    <strong>NLP Engine (HanLP)</strong>
+                    <span>{labelStatus(nlpHealth.status)}</span>
+                    <small>模型: {nlpHealth.model} | 已加载: {nlpHealth.loaded ? '是' : '否'}</small>
+                  </div>
+                ) : null}
               </div>
             </section>
             <section className="card">
@@ -625,46 +643,11 @@ function App() {
               
               {/* 分页控制 */}
               {requests.length > pageSize && (
-                <div className="pagination-controls">
-                  <button 
-                    className="page-btn" 
-                    onClick={() => setCurrentPage(p => Math.max(1, p - 1))} 
-                    disabled={currentPage === 1}
-                  >
-                    ← 上一页
-                  </button>
-                  <div className="page-numbers">
-                    {Array.from({ length: Math.min(5, Math.ceil(requests.length / pageSize)) }, (_, i) => {
-                      const totalPages = Math.ceil(requests.length / pageSize)
-                      let pageNum
-                      if (totalPages <= 5) {
-                        pageNum = i + 1
-                      } else if (currentPage <= 3) {
-                        pageNum = i + 1
-                      } else if (currentPage >= totalPages - 2) {
-                        pageNum = totalPages - 4 + i
-                      } else {
-                        pageNum = currentPage - 2 + i
-                      }
-                      return (
-                        <button
-                          key={pageNum}
-                          className={`page-number ${currentPage === pageNum ? 'active' : ''}`}
-                          onClick={() => setCurrentPage(pageNum)}
-                        >
-                          {pageNum}
-                        </button>
-                      )
-                    })}
-                  </div>
-                  <button 
-                    className="page-btn" 
-                    onClick={() => setCurrentPage(p => Math.min(Math.ceil(requests.length / pageSize), p + 1))} 
-                    disabled={currentPage >= Math.ceil(requests.length / pageSize)}
-                  >
-                    下一页 →
-                  </button>
-                </div>
+                <Pagination
+                  currentPage={currentPage}
+                  totalPages={Math.ceil(requests.length / pageSize)}
+                  onPageChange={setCurrentPage}
+                />
               )}
             </section>
             <section className="card detail-panel">
@@ -835,46 +818,11 @@ function App() {
             
             {/* 记忆流向分页控制 */}
             {activity.total > memoryPageSize && (
-              <div className="pagination-controls">
-                <button 
-                  className="page-btn" 
-                  onClick={() => setMemoryPage(p => Math.max(1, p - 1))} 
-                  disabled={memoryPage === 1}
-                >
-                  ← 上一页
-                </button>
-                <div className="page-numbers">
-                  {Array.from({ length: Math.min(5, Math.ceil(activity.total / memoryPageSize)) }, (_, i) => {
-                    const totalPages = Math.ceil(activity.total / memoryPageSize)
-                    let pageNum
-                    if (totalPages <= 5) {
-                      pageNum = i + 1
-                    } else if (memoryPage <= 3) {
-                      pageNum = i + 1
-                    } else if (memoryPage >= totalPages - 2) {
-                      pageNum = totalPages - 4 + i
-                    } else {
-                      pageNum = memoryPage - 2 + i
-                    }
-                    return (
-                      <button
-                        key={pageNum}
-                        className={`page-number ${memoryPage === pageNum ? 'active' : ''}`}
-                        onClick={() => setMemoryPage(pageNum)}
-                      >
-                        {pageNum}
-                      </button>
-                    )
-                  })}
-                </div>
-                <button 
-                  className="page-btn" 
-                  onClick={() => setMemoryPage(p => Math.min(Math.ceil(activity.total / memoryPageSize), p + 1))} 
-                  disabled={memoryPage >= Math.ceil(activity.total / memoryPageSize)}
-                >
-                  下一页 →
-                </button>
-              </div>
+              <Pagination
+                currentPage={memoryPage}
+                totalPages={Math.ceil(activity.total / memoryPageSize)}
+                onPageChange={setMemoryPage}
+              />
             )}
           </section>
         ) : null}
@@ -950,46 +898,11 @@ function App() {
               
               {/* 用户权限分页控制 */}
               {(users?.total ?? 0) > usersPageSize && (
-                <div className="pagination-controls">
-                  <button 
-                    className="page-btn" 
-                    onClick={() => setUsersPage(p => Math.max(1, p - 1))} 
-                    disabled={usersPage === 1}
-                  >
-                    ← 上一页
-                  </button>
-                  <div className="page-numbers">
-                    {Array.from({ length: Math.min(5, Math.ceil((users?.total ?? 0) / usersPageSize)) }, (_, i) => {
-                      const totalPages = Math.ceil((users?.total ?? 0) / usersPageSize)
-                      let pageNum
-                      if (totalPages <= 5) {
-                        pageNum = i + 1
-                      } else if (usersPage <= 3) {
-                        pageNum = i + 1
-                      } else if (usersPage >= totalPages - 2) {
-                        pageNum = totalPages - 4 + i
-                      } else {
-                        pageNum = usersPage - 2 + i
-                      }
-                      return (
-                        <button
-                          key={pageNum}
-                          className={`page-number ${usersPage === pageNum ? 'active' : ''}`}
-                          onClick={() => setUsersPage(pageNum)}
-                        >
-                          {pageNum}
-                        </button>
-                      )
-                    })}
-                  </div>
-                  <button 
-                    className="page-btn" 
-                    onClick={() => setUsersPage(p => Math.min(Math.ceil((users?.total ?? 0) / usersPageSize), p + 1))} 
-                    disabled={usersPage >= Math.ceil((users?.total ?? 0) / usersPageSize)}
-                  >
-                    下一页 →
-                  </button>
-                </div>
+                <Pagination
+                  currentPage={usersPage}
+                  totalPages={Math.ceil((users?.total ?? 0) / usersPageSize)}
+                  onPageChange={setUsersPage}
+                />
               )}
             </section>
             {issuedKey ? (

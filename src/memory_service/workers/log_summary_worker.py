@@ -1,35 +1,34 @@
-"""Log Summary background worker"""
+"""Log Summary background worker (NLP-based, no LLM)"""
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Dict, Any, List
 
 from memory_service.workers.base import BaseWorker
-from memory_service.domain.entities import MidTermLogEvent, create_memory_block
-from memory_service.core.constants import MemoryType
+from memory_service.domain.entities import MidTermLogEvent
 from memory_service.stores import PostgresMidTermLogStore
 
 logger = logging.getLogger(__name__)
 
 
 class LogSummaryWorker(BaseWorker):
-    """Aggregate recent logs per session/agent and summarize using LLM."""
+    """Aggregate recent logs per session/agent and create summaries using NLP heuristics."""
 
-    def __init__(self, postgres_log_store: PostgresMidTermLogStore, llm_adapter, config: Dict[str, Any]):
-        interval = config.get("log_summary_interval_seconds", config.get("log_summary_scan_interval_seconds", 600))
+    def __init__(self, postgres_log_store: PostgresMidTermLogStore = None, config: Dict[str, Any] = None):
+        interval = (config or {}).get("log_summary_interval_seconds", (config or {}).get("log_summary_scan_interval_seconds", 600))
         super().__init__(name="LogSummaryWorker", interval_seconds=interval)
         self.postgres_log_store = postgres_log_store
-        self.llm_adapter = llm_adapter
-        self.config = config
-        self.min_events = int(config.get("log_summary_min_events", 5))
-        self.window_minutes = int(config.get("log_summary_window_hours", 24)) * 60
+        self.config = config or {}
+        self.min_events = int(self.config.get("log_summary_min_events", 5))
 
     async def run_once(self) -> None:
         try:
-            # 1. Fetch recent logs (best-effort by recency)
+            if not self.postgres_log_store:
+                logger.warning("LogSummaryWorker: postgres_log_store not available, skipping")
+                return
+
             limit = int(self.config.get("log_summary_list_recent_limit", 1000))
             logs: List[MidTermLogEvent] = await self.postgres_log_store.query(
                 filters={"order_by": "timestamp DESC"},
@@ -37,29 +36,25 @@ class LogSummaryWorker(BaseWorker):
                 offset=0,
             )
 
-            # 2. Group by session (task_id) and agent_id
             groups = defaultdict(list)
             for log in logs:
-                key = (log.task_id, log.agent_id)
+                key = (getattr(log, "task_id", ""), getattr(log, "agent_id", ""))
                 groups[key].append(log)
 
-            # 3. For groups with enough events, generate summaries
             for (task_id, agent_id), items in groups.items():
                 if len(items) < self.min_events:
                     continue
 
-                # Concatenate contents
                 contents = "\n".join([getattr(it, "content", "") for it in items if getattr(it, "content", None)])
 
-                # Call LLM to summarize
-                messages = [
-                    {"role": "system", "content": "你是一个日志摘要助手，将一组日志聚合成简短摘要。"},
-                    {"role": "user", "content": contents},
-                ]
-                resp = await self.llm_adapter.generate(messages, max_tokens=500)
-                summary = resp.content if hasattr(resp, "content") else str(resp)
+                if not contents:
+                    continue
 
-                # 4. Create MidTermLogEvent with summary and persists
+                summary = self._generate_summary_nlp(contents)
+
+                from memory_service.domain.entities import create_memory_block
+                from memory_service.core.constants import MemoryType
+
                 summary_event = create_memory_block(
                     MemoryType.MID_TERM_LOG,
                     summary,
@@ -67,8 +62,35 @@ class LogSummaryWorker(BaseWorker):
                     event_type="log_summary",
                     metadata={"sampled_group": (task_id, agent_id)},
                 )
-                # Use the log store to append the summary event
-                await self.postgres_log_store.append(summary_event)  # type: ignore[arg-type]
+                await self.postgres_log_store.append(summary_event)
 
         except Exception:
             logger.exception("LogSummaryWorker encountered an error during run_once")
+
+    def _generate_summary_nlp(self, contents: str) -> str:
+        """Generate a simple summary using NLP heuristics (no LLM required)."""
+        lines = [l.strip() for l in contents.splitlines() if l.strip()]
+        if not lines:
+            return "Empty log"
+
+        total_chars = sum(len(l) for l in lines)
+        if total_chars < 100:
+            return contents
+
+        entities = set()
+        keywords = set()
+
+        for line in lines:
+            words = line.split()
+            for i, word in enumerate(words):
+                word = word.strip(".,!?;:'\"()[]{}")
+                if len(word) > 4:
+                    if word[0].isupper() and word.isalpha():
+                        entities.add(word)
+                    if i > 0 and i < len(words) - 1:
+                        keywords.add(word.lower())
+
+        entity_summary = ", ".join(list(entities)[:5]) if entities else "无明确实体"
+        keyword_summary = ", ".join(list(keywords)[:5]) if keywords else "无明确关键词"
+
+        return f"日志汇总 ({len(lines)} 条): 主要实体: {entity_summary} | 关键词: {keyword_summary}"

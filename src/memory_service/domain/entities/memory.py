@@ -52,8 +52,22 @@ class MemoryBlock:
     namespace: str = ""
     metadata: Dict[str, Any] = field(default_factory=dict)
     
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "MemoryBlock":
+        if isinstance(data.get("memory_type"), str):
+            data["memory_type"] = MemoryType(data["memory_type"])
+        if isinstance(data.get("created_at"), str):
+            data["created_at"] = datetime.fromisoformat(data["created_at"])
+        data.setdefault("source_refs", [])
+        data.setdefault("confidence", 0.8)
+        data.setdefault("namespace", "")
+        data.setdefault("metadata", {})
+        return cls(**{k: v for k, v in data.items()
+                      if k in ("rank", "memory_type", "title", "content", "reason",
+                               "source_refs", "confidence", "created_at",
+                               "namespace", "metadata")})
+
     def to_dict(self) -> Dict[str, Any]:
-        """转换为字典"""
         return {
             "rank": self.rank,
             "memory_type": self.memory_type.value,

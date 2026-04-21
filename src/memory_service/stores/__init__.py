@@ -28,6 +28,68 @@ from memory_service.stores.long_term_relational.postgres_fact_store import (
 )
 from memory_service.stores.long_term_graph.neo4j_store import Neo4jGraphStore
 
+
+_instances = {}
+
+
+def _get_config_dict():
+    try:
+        from memory_service.core.config import get_config
+        from dataclasses import asdict
+        config = get_config()
+        return {
+            "redis": asdict(config.redis) if config.redis else None,
+            "postgres": asdict(config.postgres) if config.postgres else None,
+            "qdrant": asdict(config.qdrant) if config.qdrant else None,
+            "neo4j": asdict(config.neo4j) if config.neo4j else None,
+        }
+    except Exception:
+        return {"redis": None, "postgres": None, "qdrant": None, "neo4j": None}
+
+
+def get_redis_store():
+    if "redis" not in _instances:
+        conf = _get_config_dict()
+        if conf["redis"]:
+            _instances["redis"] = RedisShortTermStore(conf["redis"])
+    return _instances.get("redis")
+
+
+def get_postgres_log_store():
+    if "pg_log" not in _instances:
+        conf = _get_config_dict()
+        if conf["postgres"]:
+            _instances["pg_log"] = PostgresMidTermLogStore(conf["postgres"])
+    return _instances.get("pg_log")
+
+
+def get_postgres_fact_store():
+    if "pg_fact" not in _instances:
+        conf = _get_config_dict()
+        if conf["postgres"]:
+            _instances["pg_fact"] = PostgresFactStore(conf["postgres"])
+    return _instances.get("pg_fact")
+
+
+def get_qdrant_store():
+    if "qdrant" not in _instances:
+        conf = _get_config_dict()
+        if conf["qdrant"]:
+            _instances["qdrant"] = QdrantVectorStore(conf["qdrant"])
+    return _instances.get("qdrant")
+
+
+def get_neo4j_store():
+    if "neo4j" not in _instances:
+        conf = _get_config_dict()
+        if conf["neo4j"]:
+            _instances["neo4j"] = Neo4jGraphStore(conf["neo4j"])
+    return _instances.get("neo4j")
+
+
+def close_all_stores():
+    _instances.clear()
+
 __all__ = [
     # Base abstractions
     "BaseStore",

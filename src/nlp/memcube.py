@@ -21,6 +21,7 @@ MemCube Schema:
 }
 """
 
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
@@ -105,6 +106,7 @@ class MemCubeSchema:
     retention: str = "permanent"
     sensitivity: str = "PII_L3"
     content: MemCubeContent = field(default_factory=MemCubeContent)
+    nlp_metadata: Optional[dict] = None
     
     def to_dict(self) -> dict:
         """Convert to dictionary for storage."""
@@ -115,6 +117,7 @@ class MemCubeSchema:
             "retention": self.retention,
             "sensitivity": self.sensitivity,
             "content": self.content.to_dict(),
+            "nlp_metadata": self.nlp_metadata,
         }
     
     @classmethod
@@ -128,6 +131,7 @@ class MemCubeSchema:
             retention=data.get("retention", "permanent"),
             sensitivity=data.get("sensitivity", "PII_L3"),
             content=content,
+            nlp_metadata=data.get("nlp_metadata"),
         )
     
     def add_entity(self, entity: str, entity_type: str) -> None:
@@ -148,6 +152,59 @@ class MemCubeSchema:
             self.content.keywords.append(keyword)
 
 
+def classify_mem_type(text: str, entities: list = None, relations: list = None) -> str:
+    _TIME_PATTERN = re.compile(r'\d{4}年|\d{1,2}月|\d{1,2}日|今天|昨天|上周|本月|去年|前天|今年')
+    _EVENT_VERBS = re.compile(r'通过|参加了|举办|发布|上线|完成|发生')
+    _PREFERENCE_WORDS = re.compile(r'喜欢|偏好|推荐|讨厌|希望|想要|不爱|最喜欢|最讨厌|倾向于|更倾向于')
+    _PARAMETER_WORDS = re.compile(r'设置|参数|配置|阈值|超时|限制|上限|下限|大小|数量|端口|地址|密码|密钥|开启|关闭|启用|禁用')
+
+    entity_types_set = set()
+    if entities:
+        for item in entities:
+            if len(item) >= 2:
+                entity_types_set.add(item[1])
+
+    has_time = bool(_TIME_PATTERN.search(text))
+    has_person_or_org = bool(entity_types_set & {'PERSON', 'ORGANIZATION'})
+    has_event_verb = bool(_EVENT_VERBS.search(text))
+
+    if has_time and has_person_or_org and has_event_verb:
+        return MemCubeType.EVENT.value
+
+    if _PREFERENCE_WORDS.search(text):
+        return MemCubeType.PREFERENCE.value
+
+    if _PARAMETER_WORDS.search(text):
+        return MemCubeType.PARAMETER.value
+
+    return MemCubeType.KNOWLEDGE.value
+
+
+def assess_sensitivity(text: str, entities: list = None) -> str:
+    _ID_CARD = re.compile(r'\d{17}[\dXx]')
+    _PHONE = re.compile(r'1[3-9]\d{9}')
+    _BANK_CARD = re.compile(r'\d{16,19}')
+    _EMAIL = re.compile(r'[\w.-]+@[\w.-]+\.\w+')
+
+    if _ID_CARD.search(text) or _PHONE.search(text) or _BANK_CARD.search(text) or _EMAIL.search(text):
+        return Sensitivity.L1.value
+
+    entity_types_set = set()
+    if entities:
+        for item in entities:
+            if len(item) >= 2:
+                entity_types_set.add(item[1])
+
+    has_person = 'PERSON' in entity_types_set
+    has_location = 'LOCATION' in entity_types_set
+    has_org = 'ORGANIZATION' in entity_types_set
+
+    if (has_person and has_location) or has_org:
+        return Sensitivity.L2.value
+
+    return Sensitivity.L3.value
+
+
 def create_memcube(
     text: str,
     mem_type: str = "knowledge",
@@ -156,44 +213,55 @@ def create_memcube(
     keywords: Optional[list[str]] = None,
     temporal: Optional[str] = None,
     emotional: str = "neutral",
+    sensitivity: Optional[str] = None,
 ) -> MemCubeSchema:
     """
     Factory function to create MemCube.
     
     Args:
         text: Original text
-        mem_type: Memory type
+        mem_type: Memory type (pass None or "auto" for auto-classification)
         entities: List of (entity, type) tuples
         relations: List of (subject, relation, object) tuples
         keywords: List of keywords
         temporal: Time information
         emotional: Emotional valence
+        sensitivity: Sensitivity level (pass None or "auto" for auto-assessment)
     
     Returns:
         MemCubeSchema instance
     """
+    if mem_type is None or mem_type == "auto":
+        mem_type = classify_mem_type(text, entities=entities, relations=relations)
+
+    if sensitivity is None or sensitivity == "auto":
+        sensitivity = assess_sensitivity(text, entities=entities)
+    else:
+        sensitivity = sensitivity
+
     content = MemCubeContent(
         original_text=text,
         temporal=temporal,
         emotional=emotional,
     )
     
-    # Add entities
     if entities:
-        for entity, etype in entities:
+        for item in entities:
+            entity = item[0]
+            etype = item[1]
             content.entities.append(entity)
             content.entity_types[entity] = etype
     
-    # Add relations
     if relations:
-        for subj, rel, obj in relations:
+        for item in relations:
+            subj, rel, obj = item[0], item[1], item[2]
             content.relations.append(f"{subj}->{rel}->{obj}")
     
-    # Add keywords
     if keywords:
         content.keywords = keywords
     
     return MemCubeSchema(
         type=mem_type,
+        sensitivity=sensitivity,
         content=content,
     )

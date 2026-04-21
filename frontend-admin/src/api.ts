@@ -51,7 +51,7 @@ export type LoginResponse = {
     access_token: string
     refresh_token: string
     token_type: string
-    expires_in: string
+    expires_in: number
   }
 }
 
@@ -75,7 +75,7 @@ export type DashboardOverview = {
     total_errors: number
     request_counts: Record<string, number>
     average_durations: Record<string, number>
-    llm_calls: Record<string, number>
+    nlp_calls: Record<string, number>
   }
 }
 
@@ -149,6 +149,13 @@ export type StreamDebugEvent =
   | { event: 'error'; detail?: string; error_type?: string }
   | { event: 'ping'; ts?: number }
 
+export type NLPHealthResponse = {
+  status: string
+  model: string
+  loaded: boolean
+  features: Record<string, boolean>
+}
+
 export const api = {
   baseUrl: API_BASE,
   login(username: string, password: string) {
@@ -207,6 +214,9 @@ export const api = {
       token,
       body: { key_name: keyName, token_permission: tokenPermission || null },
     })
+  },
+  nlpHealth() {
+    return request<NLPHealthResponse>('/nlp/health')
   },
   async debugStream(
     token: string,
