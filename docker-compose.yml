@@ -73,12 +73,17 @@ services:
     environment:
       - NEO4J_AUTH=${NEO4J_AUTH:-neo4j/password}
       - NEO4J_ACCEPT_LICENSE_AGREEMENT=yes
-      - NEO4J_DATABASE=${NEO4J_DATABASE:-neo4j}
+      - NEO4J_initial_dbms_default__database=${NEO4J_DATABASE:-neo4j}
+      - NEO4J_apoc_import_file_enabled=true
+      - NEO4J_apoc_export_file_enabled=true
+      - NEO4J_dbms_security_procedures_unrestricted=gds.*,apoc.*
+      - NEO4J_PLUGINS=["graph-data-science"]
     ports:
       - "7687:7687"
     volumes:
       - neo4j_data:/data
       - neo4j_logs:/logs
+      - neo4j-plugins:/plugins
     networks:
       - memory_net
 
@@ -92,4 +97,5 @@ volumes:
   qdrant_data:
   neo4j_data:
   neo4j_logs:
+  neo4j-plugins:
   memory_app_cache:

@@ -1,5 +1,5 @@
 # Python
-__pycache__/ 
+__pycache__/
 *.py[cod]
 *.egg-info/
 dist/
@@ -20,6 +20,10 @@ env/
 .env
 configs/auth_store.json
 
+# Logs
+logs/
+*.log
+
 # Test / coverage
 .pytest_cache/
 htmlcov/
@@ -36,3 +40,25 @@ Thumbs.db
 
 # MyPy
 .mypy_cache/
+
+# Ruff cache
+.ruff_cache/
+
+# Sisyphus tool directory
+.sisyphus/
+
+# Trae specs (IDE tool artifacts)
+.trae/
+
+# Model definition files
+Modelfile*
+
+# Test docker compose override
+docker-compose.yml.test
+
+# Reports generated artifacts
+reports/*.log
+reports/*.xml
+
+# Project management artifacts
+OPTIMIZATION_PLAN.md

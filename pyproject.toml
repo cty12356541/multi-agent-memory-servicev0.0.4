@@ -1,6 +1,4 @@
-"""
-项目配置文件 - 用于开发环境
-"""
+# 项目配置文件 - 用于开发环境
 
 [build-system]
 requires = ["setuptools>=61.0", "wheel"]
@@ -36,8 +34,6 @@ dependencies = [
     # HanLP NLP dependencies
     "hanlp==2.3.*",
     "torch>=2.0.0",
-    "torchaudio>=2.0.0",
-    "torchvision>=2.0.0",
     "sentencepiece>=0.1.99",
     "prettytable>=3.8.0",
 ]
@@ -74,12 +70,20 @@ select = ["E", "F", "W", "I", "N", "UP", "B", "C4"]
 ignore = ["E501", "B008"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "ts1"]
 python_files = ["test_*.py"]
 python_functions = ["test_*"]
 python_classes = ["Test*"]
 asyncio_mode = "auto"
-addopts = "-v --tb=short --cov=src/memory_service --cov-report=html --cov-report=term"
+addopts = "-v --tb=short"
+markers = [
+    "unit: Unit tests (no external dependencies)",
+    "integration: Integration tests (require real services)",
+    "e2e: End-to-end tests (full pipeline)",
+    "security: Security and auth boundary tests",
+    "performance: Performance and latency tests",
+    "slow: Tests that take >5s to run",
+]
 
 [tool.coverage.run]
 source = ["src"]

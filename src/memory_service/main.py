@@ -49,6 +49,34 @@ def validate_config(config: Config) -> None:
         raise ValueError(error_message)
 
 
+def _load_policies_config() -> dict:
+    """Load policies configuration from configs/ directory."""
+    import json
+    import os
+    
+    candidates = [
+        os.path.join(os.path.dirname(__file__), "..", "..", "configs", "policies.json"),
+        os.path.join(os.path.dirname(__file__), "..", "..", "configs", "policies.yaml"),
+        os.path.join(os.getcwd(), "configs", "policies.json"),
+        os.path.join(os.getcwd(), "configs", "policies.yaml"),
+    ]
+    
+    for path in candidates:
+        path = os.path.normpath(path)
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    if path.endswith(".json"):
+                        return json.load(f)
+                    elif path.endswith(".yaml"):
+                        import yaml
+                        return yaml.safe_load(f)
+            except Exception:
+                logger.warning("Failed to load policies from %s", path, exc_info=True)
+    
+    return {}
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用生命周期管理"""
@@ -96,6 +124,42 @@ async def lifespan(app: FastAPI):
 
         logger.info("✓ Stores initialized")
 
+        # 创建共享 Embedding Adapter（供 PromotionWorker 和写入链路使用）
+        shared_embedding_adapter = None
+        try:
+            import json as _json
+            from .adapters.ollama_embedding_adapter import OllamaEmbeddingAdapter
+
+            embedding_config_candidates = [
+                os.path.join(os.path.dirname(__file__), "..", "..", "configs", "embedding.json"),
+                os.path.join(os.getcwd(), "configs", "embedding.json"),
+            ]
+            embedding_config_path = None
+            for candidate in embedding_config_candidates:
+                candidate = os.path.normpath(candidate)
+                if os.path.exists(candidate):
+                    embedding_config_path = candidate
+                    break
+
+            if embedding_config_path:
+                with open(embedding_config_path, "r", encoding="utf-8") as f:
+                    embedding_cfg = _json.load(f).get("embedding", {})
+                ollama_cfg = embedding_cfg.get("available_providers", {}).get("ollama", {})
+                shared_embedding_adapter = OllamaEmbeddingAdapter({
+                    "base_url": ollama_cfg.get("base_url", "http://localhost:11434"),
+                    "model": embedding_cfg.get("model", "qllama/bge-m3:q4_k_m"),
+                    "dimension": embedding_cfg.get("dimension", 1024),
+                    "timeout_seconds": ollama_cfg.get("timeout_seconds", 120),
+                    "cache_enabled": embedding_cfg.get("cache_enabled", True),
+                    "cache_max_size": embedding_cfg.get("cache_max_size", 2048),
+                    "cache_ttl_seconds": embedding_cfg.get("cache_ttl_seconds", 3600),
+                })
+                logger.info("✓ Shared embedding adapter initialized")
+            else:
+                logger.warning("Embedding config not found, PromotionWorker vector promotion disabled")
+        except Exception as e:
+            logger.warning("Shared embedding adapter init failed: %s", e)
+
         # 注册后台 Workers
         from .workers.worker_manager import WorkerManager
         from .workers.promotion_worker import PromotionWorker
@@ -103,6 +167,9 @@ async def lifespan(app: FastAPI):
         from .workers.cleanup_worker import ExpiredDataCleanupWorker
 
         _worker_manager = WorkerManager()
+
+        policies_config = _load_policies_config()
+        policies = policies_config.get("policies", {})
 
         # Promotion Worker (NLP-based, no LLM required)
         promotion_worker = PromotionWorker(
@@ -112,15 +179,17 @@ async def lifespan(app: FastAPI):
                 "postgres_fact_store": stores.get("postgres_fact"),
                 "neo4j_store": stores.get("neo4j"),
             },
-            embedding_adapter=None,
-            config={},
+            embedding_adapter=shared_embedding_adapter,
+            config=policies,
         )
         _worker_manager.register(promotion_worker)
 
         # Log Summary Worker (NLP-based, no LLM required)
         log_summary_worker = LogSummaryWorker(
             postgres_log_store=stores.get("postgres_log"),
-            config={},
+            qdrant_store=stores.get("qdrant"),
+            embedding_adapter=shared_embedding_adapter,
+            config=policies,
         )
         _worker_manager.register(log_summary_worker)
 
@@ -128,7 +197,7 @@ async def lifespan(app: FastAPI):
         cleanup_worker = ExpiredDataCleanupWorker(
             redis_store=stores.get("redis"),
             postgres_log_store=stores.get("postgres_log"),
-            config={},
+            config=policies,
         )
         _worker_manager.register(cleanup_worker)
 

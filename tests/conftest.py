@@ -3,10 +3,9 @@ from pathlib import Path
 
 import pytest
 
-# Ensure the project src directory is on PYTHONPATH for absolute imports
-ROOT = Path(r"D:\公司项目\multi-agent-memory-servicev0.0.3")
+ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
-if SRC.exists():
+if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 

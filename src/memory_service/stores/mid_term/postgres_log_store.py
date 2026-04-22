@@ -99,6 +99,11 @@ class PostgresMidTermLogStore(BaseStore):
     _shared_pool = None
     _shared_connected = False
     _shared_lock = asyncio.Lock()
+    _connect_retry_backoff_seconds = 30.0
+    _fallback_notice_interval_seconds = 60.0
+    _next_connect_retry_ts = 0.0
+    _last_connect_error_log_ts = 0.0
+    _last_connect_error_message = ""
 
     def __init__(self, config: Dict[str, Any]):
         super().__init__(config)
@@ -119,13 +124,22 @@ class PostgresMidTermLogStore(BaseStore):
 
     async def _ensure_connection(self) -> None:
         """确保 PostgreSQL 连接已建立"""
-        if self._is_connected:
+        if self._is_connected and self._pool is not None:
             return
+
+        if self._is_connected and self._pool is None:
+            now = time.monotonic()
+            if now < PostgresMidTermLogStore._next_connect_retry_ts:
+                return
 
         async with self._shared_lock:
             # 双重检查
-            if self._is_connected:
+            if self._is_connected and self._pool is not None:
                 return
+            if self._is_connected and self._pool is None:
+                now = time.monotonic()
+                if now < PostgresMidTermLogStore._next_connect_retry_ts:
+                    return
 
             try:
                 import asyncpg
@@ -155,11 +169,25 @@ class PostgresMidTermLogStore(BaseStore):
                 self._is_connected = True
 
             except Exception as e:
-                logger.warning(f"PostgreSQL connection failed: {e}, using in-memory fallback")
+                now = time.monotonic()
+                err_msg = str(e)
+                should_log = (
+                    (now - PostgresMidTermLogStore._last_connect_error_log_ts) >= PostgresMidTermLogStore._fallback_notice_interval_seconds
+                    or err_msg != PostgresMidTermLogStore._last_connect_error_message
+                )
+                if should_log:
+                    logger.warning(
+                        "PostgreSQL mid-term-log connection failed (fallback, retry in %.0fs): %s",
+                        PostgresMidTermLogStore._connect_retry_backoff_seconds,
+                        e,
+                    )
+                    PostgresMidTermLogStore._last_connect_error_log_ts = now
+                    PostgresMidTermLogStore._last_connect_error_message = err_msg
                 self._metrics.connection_errors += 1
                 self._is_connected = True
                 self._pool = None
                 PostgresMidTermLogStore._shared_connected = False
+                PostgresMidTermLogStore._next_connect_retry_ts = now + PostgresMidTermLogStore._connect_retry_backoff_seconds
 
     async def health_check(self) -> HealthCheckResult:
         """执行健康检查"""

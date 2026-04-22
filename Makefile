@@ -1,4 +1,4 @@
-# Makefile for Multi-Agent Memory Service (v0.0.3)
+# Makefile for Multi-Agent Memory Service (v0.0.4)
 
 .PHONY: help install dev lint test check build up down clean migrate
 

@@ -41,6 +41,28 @@ class RerankerConfig:
 
 
 @dataclass
+class NLPConfig:
+    """NLP 引擎配置"""
+    device: str = "auto"  # auto | cuda:0 | cuda:1 | cpu
+    batch_size: int = 64
+    use_gpu_batch: bool = True
+    fallback_to_serial: bool = True
+    model_name: str = "ELECTRA_SMALL_ZH"
+    model_fallback: bool = True
+    vram_limit_mb: int = 3500
+
+
+@dataclass
+class ParallelConfig:
+    """并行处理配置"""
+    max_concurrent_writes: int = 10       # 最大并行写入数
+    max_concurrent_recalls: int = 5       # 最大并行召回数（每层）
+    max_concurrent_embeddings: int = 16   # 最大并行 embedding 数
+    nlp_thread_pool_size: int = 2         # NLP 线程池大小
+    embedding_prefetch: bool = True       # 是否在召回时预取 embedding
+
+
+@dataclass
 class RedisConfig:
     """Redis 配置"""
     host: str = "localhost"
@@ -147,6 +169,8 @@ class ServiceConfig:
     auth: Optional[AuthConfig] = None
     embedding: Optional[EmbeddingConfig] = None
     reranker: Optional[RerankerConfig] = None
+    nlp: Optional[NLPConfig] = field(default_factory=NLPConfig)
+    parallel: Optional[ParallelConfig] = field(default_factory=ParallelConfig)
     redis: Optional[RedisConfig] = None
     postgres: Optional[PostgresConfig] = None
     qdrant: Optional[QdrantConfig] = None
@@ -166,6 +190,9 @@ class ServiceConfig:
             self.auth.auth_store_path = str(
                 Path(__file__).parent.parent.parent.parent / "configs" / "auth_store.json"
             )
+
+        if self.nlp is None:
+            self.nlp = NLPConfig()
 
         if self.policies is None:
             self.policies = PolicyConfig()
@@ -221,6 +248,7 @@ class ServiceConfig:
         auth_data = data.get("auth", {})
         embedding_data = data.get("embedding")
         reranker_data = data.get("reranker")
+        nlp_data = data.get("nlp")
         redis_data = data.get("stores", {}).get("short_term", {})
         pg_data = data.get("stores", {}).get("mid_term", {})
         qdrant_data = data.get("stores", {}).get("long_term_vector", {})
@@ -241,6 +269,7 @@ class ServiceConfig:
         auth_kwargs = _filter_dataclass_kwargs(AuthConfig, auth_data)
         embedding_kwargs = _filter_dataclass_kwargs(EmbeddingConfig, embedding_data)
         reranker_kwargs = _filter_dataclass_kwargs(RerankerConfig, reranker_data)
+        nlp_kwargs = _filter_dataclass_kwargs(NLPConfig, nlp_data)
         redis_kwargs = _filter_dataclass_kwargs(RedisConfig, redis_data)
         pg_kwargs = _filter_dataclass_kwargs(PostgresConfig, pg_data)
         qdrant_kwargs = _filter_dataclass_kwargs(QdrantConfig, qdrant_data)
@@ -254,6 +283,7 @@ class ServiceConfig:
             auth=AuthConfig(**auth_kwargs) if auth_kwargs else None,
             embedding=EmbeddingConfig(**embedding_kwargs) if embedding_kwargs else None,
             reranker=RerankerConfig(**reranker_kwargs) if reranker_kwargs else None,
+            nlp=NLPConfig(**nlp_kwargs) if nlp_kwargs else None,
             redis=RedisConfig(**redis_kwargs) if redis_kwargs else None,
             postgres=PostgresConfig(**pg_kwargs) if pg_kwargs else None,
             qdrant=QdrantConfig(**qdrant_kwargs) if qdrant_kwargs else None,

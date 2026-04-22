@@ -63,6 +63,8 @@ class MemCubeContent:
     emotional: str = "neutral"
     keywords: list[str] = field(default_factory=list)
     summary: Optional[str] = None
+    semantic_roles: list[str] = field(default_factory=list)
+    pos_tags: dict[str, str] = field(default_factory=dict)
     
     def to_dict(self) -> dict:
         """Convert to dictionary."""
@@ -75,6 +77,8 @@ class MemCubeContent:
             "emotional": self.emotional,
             "keywords": self.keywords,
             "summary": self.summary,
+            "semantic_roles": self.semantic_roles,
+            "pos_tags": self.pos_tags,
         }
     
     @classmethod
@@ -89,6 +93,8 @@ class MemCubeContent:
             emotional=data.get("emotional", "neutral"),
             keywords=data.get("keywords", []),
             summary=data.get("summary"),
+            semantic_roles=data.get("semantic_roles", []),
+            pos_tags=data.get("pos_tags", {}),
         )
 
 

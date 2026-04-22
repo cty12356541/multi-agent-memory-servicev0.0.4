@@ -17,12 +17,13 @@ class HierarchicalSummary:
 
 
 class HierarchicalSummarizer:
-
     def __init__(self, max_chunk_summary_len: int = 100, max_doc_summary_len: int = 200):
         self.max_chunk_summary_len = max_chunk_summary_len
         self.max_doc_summary_len = max_doc_summary_len
-        self._sentence_re = re.compile(r"[。！？!?]+")
-        self._word_re = re.compile(r"""[\s,，、；;：:（）()\"'\u201c\u201d\u2018\u2019【】\[\]{}<>《》·…—\-_]+""")
+        self._sentence_re = re.compile(r"[。！？！？.!?]+")
+        self._word_re = re.compile(
+            r"""[\s,，、；;：:（）()\"'\u201c\u201d\u2018\u2019【】\[\]{}<>《》·…—\-_]+"""
+        )
 
     def _split_sentences(self, text: str) -> List[str]:
         parts = self._sentence_re.split(text)
@@ -80,7 +81,7 @@ class HierarchicalSummarizer:
         summary = "".join(key_sents)
 
         if len(summary) > self.max_chunk_summary_len:
-            summary = summary[:self.max_chunk_summary_len]
+            summary = summary[: self.max_chunk_summary_len]
 
         return summary
 
@@ -102,7 +103,7 @@ class HierarchicalSummarizer:
         summary = "".join(key_sents)
 
         if len(summary) > self.max_doc_summary_len:
-            summary = summary[:self.max_doc_summary_len]
+            summary = summary[: self.max_doc_summary_len]
 
         return summary
 

@@ -20,12 +20,6 @@ from memory_service.domain.entities.request_context import (
     AgentInfo,
     WorkspaceInfo,
 )
-from memory_service.domain.entities.plans import (
-    ExecutionPlan,
-    RecallStep,
-    WriteStep,
-    PromoteStep,
-)
 
 # 导出 orchestrator 引用但尚未独立定义的类型
 # 这些类型在后续 D 阶段会移至独立的领域模块
@@ -46,11 +40,6 @@ __all__ = [
     "RequestContext",
     "AgentInfo",
     "WorkspaceInfo",
-    # Plan entities
-    "ExecutionPlan",
-    "RecallStep",
-    "WriteStep",
-    "PromoteStep",
     # Re-exported constants (used by orchestrator)
     "MemoryType",
     "RecallLayer",

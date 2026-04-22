@@ -10,6 +10,23 @@
   "reranker": {
     "top_k": 20
   },
+  "nlp": {
+    "device": "auto",
+    "batch_size": 64,
+    "use_gpu_batch": true,
+    "fallback_to_serial": true,
+    "model_name": "ELECTRA_SMALL_ZH",
+    "model_fallback": true,
+    "vram_limit_mb": 3500,
+    "post_processing_enabled": true
+  },
+  "parallel": {
+    "max_concurrent_writes": 10,
+    "max_concurrent_recalls": 5,
+    "max_concurrent_embeddings": 16,
+    "nlp_thread_pool_size": 2,
+    "embedding_prefetch": true
+  },
   "stores": {
     "short_term": {
       "db": 0,

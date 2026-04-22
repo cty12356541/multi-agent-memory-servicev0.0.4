@@ -67,23 +67,33 @@ class QdrantVectorStore(BaseVectorStore):
 
             try:
                 from qdrant_client import QdrantClient
-                from qdrant_client.async_client import AsyncQdrantClient
+                from qdrant_client import AsyncQdrantClient
 
                 # 如果共享连接不存在或未连接,创建新连接
-                if not QdrantVectorStore._shared_connected or QdrantVectorStore._shared_client is None:
-                    # 使用异步客户端
-                    QdrantVectorStore._shared_client = AsyncQdrantClient(
+                if (
+                    not QdrantVectorStore._shared_connected
+                    or QdrantVectorStore._shared_client is None
+                ):
+                    # 使用异步客户端 (explicitly disable HTTPS and version check)
+                    kwargs = dict(
                         host=self.host,
                         port=self.port,
-                        api_key=self.api_key,
                         timeout=self.timeout,
+                        https=False,
+                        check_compatibility=False,
                     )
+                    if self.api_key:
+                        kwargs["api_key"] = self.api_key
+                    QdrantVectorStore._shared_client = AsyncQdrantClient(**kwargs)
 
                     # 测试连接
                     collections = await QdrantVectorStore._shared_client.get_collections()
                     QdrantVectorStore._shared_connected = True
 
                     logger.info(f"Connected to Qdrant at {self.host}:{self.port}")
+
+                    # Set client BEFORE ensure_collection so it can use self._client
+                    self._client = QdrantVectorStore._shared_client
 
                     # 创建 collection(如果不存在)
                     await self._ensure_collection()
@@ -96,7 +106,9 @@ class QdrantVectorStore(BaseVectorStore):
                 self._metrics.connection_errors += 1
                 self._is_connected = True
                 self._client = None
+                # Reset shared state so next attempt starts fresh
                 QdrantVectorStore._shared_connected = False
+                QdrantVectorStore._shared_client = None
 
     async def _ensure_collection(self) -> None:
         """确保 collection 已创建"""
@@ -138,7 +150,7 @@ class QdrantVectorStore(BaseVectorStore):
                     healthy=False,
                     latency_ms=0,
                     message=f"Connection failed: {e}",
-                    details={"fallback": "using in-memory"}
+                    details={"fallback": "using in-memory"},
                 )
 
         if self._client is None:
@@ -147,7 +159,7 @@ class QdrantVectorStore(BaseVectorStore):
                 healthy=True,
                 latency_ms=(time.time() - start_time) * 1000,
                 message="Using in-memory fallback",
-                details={"vector_count": len(self._vectors)}
+                details={"vector_count": len(self._vectors)},
             )
 
         try:
@@ -157,7 +169,9 @@ class QdrantVectorStore(BaseVectorStore):
             # 获取 collection 信息
             try:
                 collection_info = await self._client.get_collection(self.collection_name)
-                vectors_count = collection_info.vectors_count
+                vectors_count = (
+                    collection_info.points_count if collection_info.points_count is not None else 0
+                )
                 indexed_vectors = collection_info.indexed_vectors_count
             except Exception:
                 vectors_count = 0
@@ -173,7 +187,7 @@ class QdrantVectorStore(BaseVectorStore):
                     "vectors_count": vectors_count,
                     "indexed_vectors": indexed_vectors,
                     "vector_size": self.vector_size,
-                }
+                },
             )
 
         except Exception as e:
@@ -181,20 +195,21 @@ class QdrantVectorStore(BaseVectorStore):
                 healthy=False,
                 latency_ms=(time.time() - start_time) * 1000,
                 message=f"Health check failed: {e}",
-                details={"fallback": "using in-memory"}
+                details={"fallback": "using in-memory"},
             )
 
-    async def insert(
-        self,
-        vector_id: str,
-        vector: List[float],
-        metadata: Dict[str, Any]
-    ) -> bool:
+    @staticmethod
+    def _to_uuid(vector_id: str) -> str:
+        """Convert arbitrary string ID to a valid UUID v5 for Qdrant (requires uint or UUID)."""
+        import uuid as _uuid
+        return str(_uuid.uuid5(_uuid.NAMESPACE_DNS, vector_id))
+
+    async def insert(self, vector_id: str, vector: List[float], metadata: Dict[str, Any]) -> bool:
         """
         插入向量
 
         Args:
-            vector_id: 向量唯一标识
+            vector_id: 向量唯一标识 (will be converted to UUID for Qdrant compatibility)
             vector: 向量数据
             metadata: 元数据
 
@@ -209,10 +224,12 @@ class QdrantVectorStore(BaseVectorStore):
             from qdrant_client.models import PointStruct
 
             if self._client is not None:
+                qdrant_id = self._to_uuid(vector_id)
+                payload = {**metadata, "_original_id": vector_id}
                 point = PointStruct(
-                    id=vector_id,
+                    id=qdrant_id,
                     vector=vector,
-                    payload=metadata,
+                    payload=payload,
                 )
 
                 await self._client.upsert(
@@ -241,7 +258,7 @@ class QdrantVectorStore(BaseVectorStore):
         query_vector: List[float],
         limit: int = 10,
         filters: Optional[Dict[str, Any]] = None,
-        score_threshold: Optional[float] = None
+        score_threshold: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
         """
         向量搜索
@@ -280,14 +297,32 @@ class QdrantVectorStore(BaseVectorStore):
                             conditions.append(
                                 FieldCondition(key="visibility", match=MatchValue(value=value))
                             )
+                        elif key == "keywords" and isinstance(value, list) and value:
+                            # 混合检索：任一关键词匹配即可提升召回精度
+                            try:
+                                from qdrant_client.models import MatchAny
+                                conditions.append(
+                                    FieldCondition(key="keywords", match=MatchAny(any=value))
+                                )
+                            except ImportError:
+                                pass
+                        elif key == "entities" and isinstance(value, list) and value:
+                            # 混合检索：实体匹配
+                            try:
+                                from qdrant_client.models import MatchAny
+                                conditions.append(
+                                    FieldCondition(key="entities", match=MatchAny(any=value))
+                                )
+                            except ImportError:
+                                pass
 
                     if conditions:
                         query_filter = Filter(must=conditions)
 
                 # 执行搜索
-                results = await self._client.search(
+                results = await self._client.query_points(
                     collection_name=self.collection_name,
-                    query_vector=query_vector,
+                    query=query_vector,
                     query_filter=query_filter,
                     limit=limit,
                     score_threshold=score_threshold,
@@ -295,12 +330,14 @@ class QdrantVectorStore(BaseVectorStore):
 
                 # 格式化结果
                 formatted_results = []
-                for result in results:
-                    formatted_results.append({
-                        "id": result.id,
-                        "score": result.score,
-                        "metadata": result.payload,
-                    })
+                for result in results.points:
+                    formatted_results.append(
+                        {
+                            "id": result.id,
+                            "score": result.score,
+                            "metadata": result.payload,
+                        }
+                    )
 
                     # 应用分数阈值(如果 Qdrant 不支持)
                     if score_threshold and result.score < score_threshold:
@@ -323,19 +360,26 @@ class QdrantVectorStore(BaseVectorStore):
                         continue
                     if "agent_id" in filters and metadata.get("agent_id") != filters["agent_id"]:
                         continue
-                    if "visibility" in filters and metadata.get("visibility") != filters["visibility"]:
+                    if (
+                        "visibility" in filters
+                        and metadata.get("visibility") != filters["visibility"]
+                    ):
                         continue
 
                 # 计算余弦相似度
                 vec = np.array(data["vector"])
-                similarity = np.dot(query_vec, vec) / (np.linalg.norm(query_vec) * np.linalg.norm(vec))
+                similarity = np.dot(query_vec, vec) / (
+                    np.linalg.norm(query_vec) * np.linalg.norm(vec)
+                )
 
                 if score_threshold is None or similarity >= score_threshold:
-                    results_with_scores.append({
-                        "id": vec_id,
-                        "score": float(similarity),
-                        "metadata": data["metadata"],
-                    })
+                    results_with_scores.append(
+                        {
+                            "id": vec_id,
+                            "score": float(similarity),
+                            "metadata": data["metadata"],
+                        }
+                    )
 
             # 按分数降序排序
             results_with_scores.sort(key=lambda x: x["score"], reverse=True)
@@ -388,10 +432,7 @@ class QdrantVectorStore(BaseVectorStore):
             self._record_operation(False, (time.time() - start_time) * 1000)
             raise BackendUnavailableError(f"Failed to delete from Qdrant: {e}")
 
-    async def batch_insert(
-        self,
-        vectors: List[Dict[str, Any]]
-    ) -> int:
+    async def batch_insert(self, vectors: List[Dict[str, Any]]) -> int:
         """
         批量插入向量
 
@@ -503,7 +544,9 @@ class QdrantVectorStore(BaseVectorStore):
 
             if self._client is not None:
                 collection_info = await self._client.get_collection(self.collection_name)
-                count = collection_info.vectors_count
+                count = (
+                    collection_info.points_count if collection_info.points_count is not None else 0
+                )
                 self._record_operation(True, (time.time() - start_time) * 1000)
                 return count
 

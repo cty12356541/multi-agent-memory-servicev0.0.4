@@ -48,7 +48,7 @@ powershell -NoProfile -File "scripts\ops\migrate.ps1"
 
 # 启动应用
 Write-Host ""
-Write-Host "🚀 启动 Multi-Agent Memory Service v0.0.3"
+Write-Host "🚀 启动 Multi-Agent Memory Service v0.0.4"
 Write-Host ""
 Write-Host "极速通道特性："
 Write-Host "  ✅ 简单问题 ≤ 100ms 响应"

@@ -50,14 +50,16 @@ class MemCubeSchema(BaseModel):
                     "emotional": "neutral",
                     "keywords": ["辣", "食物", "喜欢"],
                     "summary": None,
-                }
+                },
             }
         }
 
 
 class NLPProcessRequestSchema(BaseModel):
     text: str = Field(..., description="原始文本", min_length=1)
-    mem_type: str = Field(default="knowledge", description="Memory type: parameter|event|preference|knowledge")
+    mem_type: str = Field(
+        default="knowledge", description="Memory type: parameter|event|preference|knowledge"
+    )
     extract_relations: bool = Field(default=True, description="是否提取关系")
 
 
@@ -85,7 +87,7 @@ class NLPQueryResponseSchema(BaseModel):
 
 class NLPChunkRequestSchema(BaseModel):
     text: str = Field(..., description="待分块文本", min_length=1)
-    chunk_size: int = Field(default=500, description="目标块大小", ge=100, le=2000)
+    chunk_size: int = Field(default=500, description="目标块大小", ge=100, le=2000, strict=True)
     chunk_overlap: int = Field(default=50, description="块重叠大小", ge=0, le=500)
     min_chunk_size: int = Field(default=100, description="最小块大小", ge=10, le=500)
     max_chunk_size: int = Field(default=1000, description="最大块大小", ge=100, le=5000)

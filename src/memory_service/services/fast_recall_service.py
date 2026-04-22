@@ -65,6 +65,7 @@ class FastRecallService:
         self.cache_ttl = int(orch.get("fast_path_cache_ttl_seconds", 300))
         self.max_length = int(orch.get("fast_path_max_query_length", 200))
         self.min_confidence = float(orch.get("fast_path_min_confidence", 0.5))
+        self.vector_score_threshold = float(orch.get("vector_score_threshold", 0.45))
         
         # 关键词倒排索引
         self._inverted_index_enabled = True
@@ -245,7 +246,7 @@ class FastRecallService:
                     "namespace": ctx.to_namespace().to_key(),
                     "agent_id": agent_id,
                 },
-                score_threshold=0.7,  # 降低阈值以获取更多结果
+                score_threshold=self.vector_score_threshold,
             )
             
             blocks = []
@@ -254,7 +255,7 @@ class FastRecallService:
                     rank=0,
                     memory_type=MemoryType.LONG_TERM_VECTOR,
                     title=hit.payload.get("title", ""),
-                    content=hit.payload.get("content", ""),
+                    content=hit.payload.get("original_text", "") or hit.payload.get("text", "") or hit.payload.get("content", ""),
                     reason=f"Vector similarity: {hit.score:.3f}",
                     source_refs=[f"vector:{hit.id}"],
                     confidence=float(hit.score),

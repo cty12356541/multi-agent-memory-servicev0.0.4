@@ -476,3 +476,44 @@ class BaseGraphStore(BaseStore, ABC):
             Optional[List[Dict]]: 路径节点列表,不存在则返回 None
         """
         pass
+
+    @abstractmethod
+    async def delete_node(self, node_id: str) -> bool:
+        """
+        删除节点
+
+        Args:
+            node_id: 节点 ID
+
+        Returns:
+            bool: 是否删除成功
+        """
+        pass
+
+    @abstractmethod
+    async def delete_relationships_by_source(self, mem_id: str, namespace: str) -> int:
+        """
+        删除指定来源记忆的所有关系
+
+        Args:
+            mem_id: 来源记忆 ID
+            namespace: 命名空间
+
+        Returns:
+            int: 删除的关系数量
+        """
+        pass
+
+    @abstractmethod
+    async def update_node_properties(self, node_id: str, properties: Dict[str, Any]) -> bool:
+        """
+        更新节点属性
+
+        Args:
+            node_id: 节点 ID
+            properties: 要更新的属性
+
+        Returns:
+            bool: 是否更新成功
+        """
+        pass

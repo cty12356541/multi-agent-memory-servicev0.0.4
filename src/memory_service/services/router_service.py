@@ -139,12 +139,12 @@ class RouterService:
             bool: 质量是否达标
         """
         # 条件 1: 有结果
-        if not results or len(results) < 3:
+        if not results or len(results) < 1:
             return False
         
         # 条件 2: 置信度
         avg_confidence = sum(r.confidence for r in results) / len(results)
-        if avg_confidence < 0.7:
+        if avg_confidence < 0.5:
             return False
         
         # 条件 3: 结果相关性（简单检查）

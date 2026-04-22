@@ -17,6 +17,7 @@ psycopg2-binary==2.9.9
 # Vector & Graph
 qdrant-client==1.12.1
 neo4j==5.27.0
+graphdatascience>=1.0
 
 # LLM & Embedding
 openai==1.54.0

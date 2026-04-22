@@ -107,6 +107,15 @@ class WriteResultSchema(BaseModel):
     block_id: Optional[str] = None
     trace_id: Optional[str] = None
     latency_ms: Optional[float] = None
+    # NLP analysis details
+    nlp_entities: Optional[List[str]] = None
+    nlp_entity_types: Optional[Dict[str, str]] = None
+    nlp_keywords: Optional[List[str]] = None
+    nlp_relations: Optional[List[str]] = None
+    importance_score: Optional[float] = None
+    emotional: Optional[str] = None
+    # Routing details per dimension
+    routing_details: Optional[Dict[str, Any]] = None
 
 
 # ==================== 认证相关 ====================
@@ -177,31 +186,3 @@ class ErrorResponse(BaseModel):
 
 
 # ==================== 仪表板 ====================
-
-class DashboardOverview(BaseModel):
-    """仪表板概览"""
-    total_memories: int
-    total_users: int
-    total_requests: int
-    avg_latency_ms: float
-    fast_path_coverage: float
-
-
-class RequestLogSchema(BaseModel):
-    """请求日志"""
-    trace_id: str
-    request_type: str
-    namespace: str
-    agent_id: str
-    latency_ms: float
-    route: str
-    success: bool
-    timestamp: datetime
-
-
-class MemoryActivitySchema(BaseModel):
-    """记忆活动"""
-    date: str
-    writes: int
-    reads: int
-    promotes: int

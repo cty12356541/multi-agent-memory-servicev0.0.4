@@ -1,0 +1,6 @@
+# Test reports are generated artifacts — do not commit
+*.json
+*.csv
+*.html
+# Keep the directory structure
+!.gitkeep

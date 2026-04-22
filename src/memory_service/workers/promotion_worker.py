@@ -9,6 +9,7 @@ from memory_service.workers.base import BaseWorker
 from memory_service.core.constants import PromotionStatus
 from memory_service.domain.entities import MidTermLogEvent
 from memory_service.stores import QdrantVectorStore, PostgresFactStore, PostgresMidTermLogStore, Neo4jGraphStore
+from memory_service.policies.policy_engine import PolicyEngine
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +25,52 @@ class PromotionWorker(BaseWorker):
         self.neo4j_store: Neo4jGraphStore = stores.get("neo4j_store")
         self.embedding_adapter = embedding_adapter
         self.config = config or {}
+        self.policy_engine = PolicyEngine(config=self.config)
+
+    @staticmethod
+    def _extract_facts_from_metadata(metadata: dict, text: str = "") -> list[tuple[str, str, str]]:
+        """Extract (subject, predicate, object) triples from NLP relations in metadata.
+
+        Primary: parse content.relations from NLP pipeline ("A->rel->B" format).
+        Fallback: semicolon-split for backward compatibility.
+        """
+        facts: list[tuple[str, str, str]] = []
+
+        # Primary: NLP-extracted relations from metadata
+        relations = metadata.get("relations", [])
+        if relations and isinstance(relations, list):
+            for rel_str in relations:
+                if "->" in str(rel_str):
+                    parts = str(rel_str).split("->")
+                    if len(parts) == 3 and all(p.strip() for p in parts):
+                        facts.append((parts[0].strip(), parts[1].strip(), parts[2].strip()))
+
+        # If NLP relations found, use them (with coreference resolution)
+        if facts:
+            entities = metadata.get("entities", [])
+            entity_names = [e for e in entities if isinstance(e, str)]
+            resolved = []
+            for s, p, o in facts:
+                # Resolve pronouns to most likely entity
+                pronouns = {"他", "她", "它", "他们", "她们", "它们"}
+                if s in pronouns and entity_names:
+                    s = entity_names[0]  # Use first entity as antecedent
+                if o in pronouns and len(entity_names) > 1:
+                    o = entity_names[-1]  # Use last entity as antecedent
+                resolved.append((s, p, o))
+            return resolved
+
+        # Fallback: semicolon-split (backward compatible)
+        if text:
+            for line in text.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                parts = [p.strip() for p in line.split(";")]
+                if len(parts) >= 3:
+                    facts.append((parts[0], parts[1], parts[2]))
+
+        return facts
 
     async def run_once(self) -> None:
         try:
@@ -41,7 +88,7 @@ class PromotionWorker(BaseWorker):
             eligible: List[MidTermLogEvent] = []
             for m in memories:
                 imp = getattr(m, "importance_score", 0.0)
-                if imp is not None and imp >= 0.65:
+                if imp is not None and imp >= self.policy_engine.promotion_policy.min_importance_for_promotion:
                     eligible.append(m)
 
             if not eligible:
@@ -66,17 +113,12 @@ class PromotionWorker(BaseWorker):
                         continue
 
                 imp = getattr(mem, "importance_score", 0.0)
-                if imp is not None and imp >= 0.8 and self.postgres_fact_store:
+                if imp is not None and imp >= self.policy_engine.promotion_policy.config.get("fact_promotion_threshold", 0.8) and self.postgres_fact_store:
                     try:
                         text = mem.content or ""
-                        facts_extracted = []
-                        for line in text.splitlines():
-                            line = line.strip()
-                            if not line:
-                                continue
-                            parts = [p.strip() for p in line.split(";")]
-                            if len(parts) >= 3:
-                                facts_extracted.append((parts[0], parts[1], parts[2]))
+                        raw_meta = getattr(mem, "metadata", None)
+                        meta_dict = raw_meta if isinstance(raw_meta, dict) else {}
+                        facts_extracted = self._extract_facts_from_metadata(meta_dict, text)
 
                         for s, p, o in facts_extracted:
                             fact = {
@@ -107,18 +149,15 @@ class PromotionWorker(BaseWorker):
                         if not isinstance(meta_entities, list):
                             meta_entities = []
                         all_entity_names = list(meta_entities)
-                        if imp is not None and imp >= 0.8:
-                            raw_text = mem.content or ""
-                            for line in raw_text.splitlines():
-                                line = line.strip()
-                                if not line:
-                                    continue
-                                parts = [p.strip() for p in line.split(";")]
-                                if len(parts) >= 3:
-                                    if parts[0] not in all_entity_names:
-                                        all_entity_names.append(parts[0])
-                                    if parts[2] not in all_entity_names:
-                                        all_entity_names.append(parts[2])
+                        if imp is not None and imp >= self.policy_engine.promotion_policy.config.get("fact_promotion_threshold", 0.8):
+                            raw_meta2 = getattr(mem, "metadata", None)
+                            meta_dict2 = raw_meta2 if isinstance(raw_meta2, dict) else {}
+                            neo4j_facts = self._extract_facts_from_metadata(meta_dict2, mem.content or "")
+                            for s, p, o in neo4j_facts:
+                                if s not in all_entity_names:
+                                    all_entity_names.append(s)
+                                if o not in all_entity_names:
+                                    all_entity_names.append(o)
                         for entity_name in all_entity_names:
                             if entity_name not in node_cache:
                                 nid = await self.neo4j_store.create_node(
@@ -126,24 +165,17 @@ class PromotionWorker(BaseWorker):
                                     properties={"name": entity_name, "source": "promotion"},
                                 )
                                 node_cache[entity_name] = nid
-                        if imp is not None and imp >= 0.8:
-                            raw_text = mem.content or ""
-                            for line in raw_text.splitlines():
-                                line = line.strip()
-                                if not line:
-                                    continue
-                                parts = [p.strip() for p in line.split(";")]
-                                if len(parts) >= 3:
-                                    s, p, o = parts[0], parts[1], parts[2]
-                                    s_id = node_cache.get(s)
-                                    o_id = node_cache.get(o)
-                                    if s_id and o_id:
-                                        await self.neo4j_store.create_relationship(
-                                            from_node=s_id,
-                                            to_node=o_id,
-                                            rel_type=p.upper().replace(" ", "_"),
-                                            properties={"source": "promotion"},
-                                        )
+                        if imp is not None and imp >= self.policy_engine.promotion_policy.config.get("fact_promotion_threshold", 0.8):
+                            for s, p, o in neo4j_facts:
+                                s_id = node_cache.get(s)
+                                o_id = node_cache.get(o)
+                                if s_id and o_id:
+                                    await self.neo4j_store.create_relationship(
+                                        from_node=s_id,
+                                        to_node=o_id,
+                                        rel_type=p.upper().replace(" ", "_"),
+                                        properties={"source": "promotion"},
+                                    )
                     except Exception as e:
                         logger.error(f"Promotion: Neo4j graph write failed for {mem.event_id}: {e}")
 

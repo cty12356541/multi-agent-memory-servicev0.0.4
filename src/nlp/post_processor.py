@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 class PostProcessor:
 
-    def __init__(self, similarity_threshold: float = 0.85):
+    def __init__(self, similarity_threshold: float = 0.75):
         self.similarity_threshold = similarity_threshold
         self._punct_re = re.compile(r"[^\w\s\u4e00-\u9fff]")
 
@@ -140,7 +140,10 @@ class PostProcessor:
             text_len = len(content.get("original_text", ""))
             factor_len = min(text_len / max_text_len, 1.0)
 
-            score = 0.4 * factor_kw + 0.3 * factor_ent + 0.2 * factor_time + 0.1 * factor_len
+            # Vector similarity factor (from metadata, default 0.0 if not available)
+            factor_vector = float(r.get("metadata", {}).get("vector_similarity", 0.0) or 0.0)
+
+            score = 0.20 * factor_kw + 0.15 * factor_ent + 0.35 * factor_vector + 0.20 * factor_time + 0.10 * factor_len
             r["_relevance_score"] = score
 
         return sorted(results, key=lambda x: x.get("_relevance_score", 0), reverse=True)

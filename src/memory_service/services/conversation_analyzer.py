@@ -1,10 +1,18 @@
 import logging
 import re
+import warnings
 from dataclasses import dataclass, field
 from typing import Dict, List
 
 
 logger = logging.getLogger(__name__)
+
+warnings.warn(
+    "ConversationAnalyzer is unused — no route, service, or worker calls it. "
+    "Remove or integrate it in a future sprint.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
 
 @dataclass
@@ -24,9 +32,8 @@ class ConversationContext:
 
 
 class ConversationAnalyzer:
-
     _SPEAKER_RE = re.compile(
-        r'(?P<user>用户|User|Human|Q)\s*:|(?P<assistant>助手|Assistant|AI|A)\s*:',
+        r"(?P<user>用户|User|Human|Q)\s*[:：]|(?P<assistant>助手|Assistant|AI|A)\s*[:：]",
         re.IGNORECASE,
     )
 
@@ -74,8 +81,98 @@ class ConversationAnalyzer:
 
     @staticmethod
     def _extract_keywords(text: str) -> set:
-        tokens = re.findall(r'[\u4e00-\u9fff]+|[a-zA-Z]{2,}', text)
-        return {t.lower() for t in tokens if len(t) >= 2}
+        """Extract keywords via HanLP/jieba segmentation for Chinese, regex for English."""
+        if not text:
+            return set()
+
+        words: list[str] = []
+        has_chinese = bool(re.search(r"[\u4e00-\u9fff]", text))
+
+        if has_chinese:
+            try:
+                from nlp.hanlp_engine import get_hanlp_engine
+
+                engine = get_hanlp_engine()
+                tokens = engine.tokenize(text)
+                words = [w for w, _ in tokens]
+            except Exception:
+                try:
+                    import jieba
+
+                    words = list(jieba.cut(text))
+                except Exception:
+                    words = re.findall(r"[\u4e00-\u9fff]+", text)
+
+        # Always extract English words too (handles mixed-language text)
+        english_words = re.findall(r"[a-zA-Z]{2,}", text)
+        words.extend(english_words)
+
+        # Common Chinese stop words
+        stop_words = {
+            "的",
+            "了",
+            "在",
+            "是",
+            "我",
+            "有",
+            "和",
+            "就",
+            "不",
+            "人",
+            "都",
+            "一",
+            "上",
+            "也",
+            "很",
+            "到",
+            "说",
+            "要",
+            "去",
+            "你",
+            "会",
+            "着",
+            "没有",
+            "看",
+            "好",
+            "自己",
+            "这",
+            "那",
+            "吗",
+            "吧",
+            "呢",
+            "啊",
+            "哦",
+            "但",
+            "还",
+            "而",
+            "与",
+            "或",
+            "个",
+            "些",
+            "什么",
+            "么",
+            "可以",
+            "能",
+            "应该",
+            "需要",
+            "已经",
+            "因为",
+            "所以",
+            "如果",
+            "虽然",
+            "但是",
+            "不过",
+            "然后",
+            "那么",
+        }
+
+        return {
+            w.lower()
+            for w in words
+            if len(w) >= 2
+            and w not in stop_words
+            and any("\u4e00" <= c <= "\u9fff" or c.isalpha() for c in w)
+        }
 
     def _detect_topic_drift(self, turns: List[ConversationTurn]) -> List[str]:
         drifts: List[str] = []
@@ -89,9 +186,7 @@ class ConversationAnalyzer:
                 continue
             similarity = len(prev_kw & curr_kw) / len(union)
             if similarity < 0.3:
-                drifts.append(
-                    f"turn_{turns[i - 1].turn_index}->turn_{turns[i].turn_index}"
-                )
+                drifts.append(f"turn_{turns[i - 1].turn_index}->turn_{turns[i].turn_index}")
         return drifts
 
     def _build_intent_evolution(self, turns: List[ConversationTurn]) -> str:
@@ -105,8 +200,23 @@ class ConversationAnalyzer:
                 intents.append("greeting")
             elif any(w in c for w in ("谢谢", "感谢", "thank", "thanks")):
                 intents.append("gratitude")
-            elif "?" in c or "？" in c or any(
-                w in c for w in ("怎么", "如何", "什么", "为什么", "how", "what", "why", "where", "when")
+            elif (
+                "?" in c
+                or "？" in c
+                or any(
+                    w in c
+                    for w in (
+                        "怎么",
+                        "如何",
+                        "什么",
+                        "为什么",
+                        "how",
+                        "what",
+                        "why",
+                        "where",
+                        "when",
+                    )
+                )
             ):
                 intents.append("inquiry")
             elif any(w in c for w in ("请", "帮我", "please", "help", "can you")):
@@ -127,7 +237,7 @@ class ConversationAnalyzer:
         return " -> ".join(unique)
 
     def _build_summary(self, turns: List[ConversationTurn]) -> str:
-        sentence_end = re.compile(r'[。！？\.!?]')
+        sentence_end = re.compile(r"[。！？\.!?]")
         parts: List[str] = []
         for turn in turns:
             content = turn.content.strip()
